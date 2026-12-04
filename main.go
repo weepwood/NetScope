@@ -25,10 +25,14 @@ type workspace struct {
 	advanced        advancedState
 	library         libraryState
 	network         networkState
+	prefs           journal.Preferences
+	closing         bool
+	nativePulse     bool
+	settings        settingsState
 }
 
 func (a *workspace) start() {
-	if a.anyBusy() {
+	if a.anyBusy() || a.closing {
 		return
 	}
 	t, err := diagnostic.Parse(a.target)
@@ -58,7 +62,9 @@ func (a *workspace) collect() {
 		a.report = &r
 		a.library.recordDiagnostic(r)
 		a.message = ""
-		a.history = append([]diagnostic.Report{r}, a.history...)
+		if !a.library.historyDisabled {
+			a.history = append([]diagnostic.Report{r}, a.history...)
+		}
 		if len(a.history) > 30 {
 			a.history = a.history[:30]
 		}
@@ -66,85 +72,73 @@ func (a *workspace) collect() {
 	}
 }
 func (a *workspace) view(c *ui.Context) {
-	a.collect()
-	a.tools.collect()
-	a.advanced.collect()
-	a.collectNetwork()
-	a.tickLibrary(c)
-	if a.manualBusy() {
-		c.After(100 * time.Millisecond)
+	if a.page < 0 || a.page >= len(pages) {
+		a.page = 0
 	}
+	if !a.nativePulse && !a.closing {
+		a.service(time.Now())
+		if a.manualBusy() || a.monitorBusy() || a.library.scheduler.EnabledCount() > 0 {
+			c.After(100 * time.Millisecond)
+		}
+	}
+	c.SetTheme(workspaceTheme(c.Theme(), a.prefs.Theme))
 	t := c.Theme()
 	ui.Row(c).Fill().AlignItems(ui.Stretch).Background(t.Background).Children(func() {
 		ui.Column(c.Key("sidebar")).Width(190).Shrink(0).Padding(12).Gap(6).Background(t.Surface).BorderEndWidth(1).BorderColor(t.Border).Children(func() {
-			ui.Text(c, "NetScope").FontSize(23).Bold()
-			ui.Text(c, "Network workspace").FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, a.tr("NetScope")).FontSize(23).Bold()
+			ui.Text(c, a.tr("Network workspace")).FontSize(11).TextColor(t.TextMuted)
 			ui.Box(c).Height(4)
 			current := fmt.Sprint(a.page)
 			if ui.Sidebar(c.Key("navigation"), &current, func() {
-				ui.SidebarSection(c, "WORKSPACE", nil, func() {
-					ui.SidebarItem(c, "0", navIcons[0], "Diagnostics")
-					ui.SidebarItem(c, "3", navIcons[3], "Connectivity")
-					ui.SidebarItem(c, "4", navIcons[4], "DNS Inspector")
-				})
-				ui.SidebarSection(c, "PROTOCOLS", nil, func() {
-					ui.SidebarItem(c, "5", navIcons[5], "HTTP Trace")
-					ui.SidebarItem(c, "6", navIcons[6], "TLS Inspector")
-					ui.SidebarItem(c, "7", navIcons[7], "Proxy Inspector")
-					ui.SidebarItem(c, "8", navIcons[8], "SSE Inspector")
-					ui.SidebarItem(c, "9", navIcons[9], "WebSocket")
-				})
-				ui.SidebarSection(c, "NETWORK", nil, func() {
-					ui.SidebarItem(c, "11", navIcons[7], "Route Trace")
-					ui.SidebarItem(c, "12", navIcons[3], "Performance")
-					ui.SidebarItem(c, "13", navIcons[4], "IP Inspector")
-				})
-				ui.SidebarSection(c, "LIBRARY", nil, func() {
-					ui.SidebarItem(c, "10", navIcons[3], "Monitor")
-					historyLabel := "Session history"
-					if a.library.store != nil {
-						historyLabel = "History"
-					}
-					ui.SidebarItem(c, "1", navIcons[1], historyLabel)
-					ui.SidebarItem(c, "2", navIcons[2], "About")
-				})
+				for _, section := range navigation {
+					ui.SidebarSection(c, a.tr(section.title), nil, func() {
+						for _, id := range section.pages {
+							spec := pages[id]
+							label := spec.label
+							if id == 1 && a.library.store == nil {
+								label = "Session history"
+							}
+							ui.SidebarItem(c, strconv.Itoa(id), navIcons[spec.icon], a.tr(label))
+						}
+					})
+				}
 			}).Grow(1).Changed() {
-				if n, err := strconv.Atoi(current); err == nil && n >= 0 && n < 14 {
+				if n, err := strconv.Atoi(current); err == nil && n >= 0 && n < len(pages) {
 					a.page = n
 				}
 			}
-			ui.Text(c, "LOCAL ONLY").FontSize(10).Bold().TextColor(t.TextMuted)
-			ui.Text(c, "Local workspace · v0.5.0").FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, a.tr("LOCAL ONLY")).FontSize(10).Bold().TextColor(t.TextMuted)
+			ui.Text(c, a.tr("Local workspace · v0.6.0")).FontSize(11).TextColor(t.TextMuted)
 			if a.library.problem != "" {
-				ui.Text(c, "History storage error").FontSize(10).Bold()
+				ui.Text(c, a.tr("History storage error")).FontSize(10).Bold()
 			}
 			if a.network.busy {
-				ui.Text(c, "Network test running").FontSize(11).TextColor(t.Accent)
-				if a.page != a.network.page && ui.Button(c, "Cancel network test").Disabled(a.network.canceling).Clicked() {
+				ui.Text(c, a.tr("Network test running")).FontSize(11).TextColor(t.Accent)
+				if a.page != a.network.page && ui.Button(c, a.tr("Cancel network test")).Disabled(a.network.canceling).Clicked() {
 					a.network.stop()
 				}
 			}
 			if a.monitorBusy() {
-				ui.Text(c, "Monitor running").FontSize(11).TextColor(t.Accent)
-				if ui.Button(c, "Pause active monitor").Clicked() {
+				ui.Text(c, a.tr("Monitor running")).FontSize(11).TextColor(t.Accent)
+				if ui.Button(c, a.tr("Pause active monitor")).Clicked() {
 					a.library.scheduler.Pause(a.library.scheduler.Active())
 				}
 			}
 			if a.running {
-				ui.Text(c, "Diagnostic running").FontSize(11).TextColor(t.Accent)
-				if a.page != 0 && ui.Button(c, "Cancel diagnostic").Clicked() {
+				ui.Text(c, a.tr("Diagnostic running")).FontSize(11).TextColor(t.Accent)
+				if a.page != 0 && ui.Button(c, a.tr("Cancel diagnostic")).Clicked() {
 					a.cancel()
 				}
 			}
 			if a.advanced.busy {
-				ui.Text(c, "Protocol task running").FontSize(11).TextColor(t.Accent)
-				if a.page != a.advanced.page && ui.Button(c, "Cancel protocol task").Disabled(a.advanced.canceling).Clicked() {
+				ui.Text(c, a.tr("Protocol task running")).FontSize(11).TextColor(t.Accent)
+				if a.page != a.advanced.page && ui.Button(c, a.tr("Cancel protocol task")).Disabled(a.advanced.canceling).Clicked() {
 					a.advanced.stop()
 				}
 			}
 			if a.tools.busy {
-				ui.Text(c, "Probe task running").FontSize(11).TextColor(t.Accent)
-				if a.page != a.tools.job && ui.Button(c, "Cancel task").Disabled(a.tools.canceling).Clicked() {
+				ui.Text(c, a.tr("Probe task running")).FontSize(11).TextColor(t.Accent)
+				if a.page != a.tools.job && ui.Button(c, a.tr("Cancel task")).Disabled(a.tools.canceling).Clicked() {
 					a.tools.stop()
 				}
 			}
@@ -152,8 +146,8 @@ func (a *workspace) view(c *ui.Context) {
 		ui.Column(c.Key("main")).Grow(1).MinWidth(0).Gap(0).Children(func() {
 			ui.Row(c).Padding(20, 24).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 				ui.Column(c).Grow(1).Gap(4).Children(func() {
-					ui.Text(c, []string{"Connection diagnostics", "History", "About NetScope", "Connectivity", "DNS Inspector", "HTTP Trace", "TLS Inspector", "Proxy Inspector", "SSE Inspector", "WebSocket Inspector", "Monitor", "Route Trace", "Performance", "IP Inspector"}[a.page]).FontSize(22).Bold()
-					ui.Text(c, []string{"Inspect a real connection, layer by layer.", "Search and export local diagnostic summaries.", "A local-first native network toolkit.", "Measure TCP and ICMP latency, including IPv4 / IPv6.", "Compare system and explicit DNS resolvers.", "Inspect request phases, body transfer and connection reuse.", "Inspect a verified TLS handshake and peer certificates.", "Compare direct and explicit proxy connections.", "Observe event arrival and gaps without retaining payloads.", "Inspect upgrade, message timing and peer closure.", "Schedule authorized TCP and HTTP observations.", "Inspect observed route hops and repeated replies.", "Bounded download, upload and stream stability tests.", "Inspect local interfaces and explicit IP information providers."}[a.page]).FontSize(12).TextColor(t.TextMuted)
+					ui.Text(c, a.tr(pages[a.page].title)).FontSize(22).Bold()
+					ui.Text(c, a.tr(pages[a.page].description)).FontSize(12).TextColor(t.TextMuted)
 				})
 			})
 			switch a.page {
@@ -173,6 +167,8 @@ func (a *workspace) view(c *ui.Context) {
 				a.transferView(c)
 			case 13:
 				a.ipView(c)
+			case 14:
+				a.settingsView(c)
 			case 3:
 				a.connectivity(c)
 			case 4:
@@ -181,10 +177,10 @@ func (a *workspace) view(c *ui.Context) {
 				a.advancedView(c, a.page)
 			case 2:
 				ui.Scroll(c).Grow(1).Padding(24).Gap(16).Children(func() {
-					ui.Text(c, "NetScope 0.5.0 · MyGo Native UI").FontSize(18).Bold()
-					ui.Text(c, "DNS, TCP, TLS and HTTP/1.1 are measured on a direct connection. TLS certificates are verified. No redirect or response body is fetched; any valid HTTP status proves a response, not application health.")
-					ui.Text(c, "Explicit HTTP/HTTPS/SOCKS5 proxies are supported in protocol inspectors; no system settings changes or telemetry. Local SQLite history and opt-in in-app monitoring are available. A connection diagnostic has a 15-second deadline; repeated probes have per-attempt deadlines. ICMP uses system ping on macOS/Linux.")
-					ui.Text(c, "Use only endpoints you are authorized to test. Avoid URLs containing sensitive path or query values.")
+					ui.Text(c, a.tr("NetScope 0.6.0 · MyGo Native UI")).FontSize(18).Bold()
+					ui.Text(c, a.tr("DNS, TCP, TLS and HTTP/1.1 are measured on a direct connection. TLS certificates are verified. No redirect or response body is fetched; any valid HTTP status proves a response, not application health."))
+					ui.Text(c, a.tr("Explicit HTTP/HTTPS/SOCKS5 proxies are supported in protocol inspectors; no system settings changes or telemetry. Local SQLite history and opt-in in-app monitoring are available. A connection diagnostic has a 15-second deadline; repeated probes have per-attempt deadlines. ICMP uses system ping on macOS/Linux."))
+					ui.Text(c, a.tr("Use only endpoints you are authorized to test. Avoid URLs containing sensitive path or query values."))
 				})
 			}
 		})
@@ -194,40 +190,40 @@ func (a *workspace) diagnostics(c *ui.Context) {
 	t := c.Theme()
 	ui.Scroll(c.Key("diagnostics-scroll")).Grow(1).Padding(24).Gap(18).Children(func() {
 		ui.Column(c).Padding(16).Gap(12).Radius(10).Background(t.Surface).Border(1, t.Border).Children(func() {
-			ui.Text(c, "TARGET").FontSize(11).Bold().TextColor(t.TextMuted)
+			ui.Text(c, a.tr("TARGET")).FontSize(11).Bold().TextColor(t.TextMuted)
 			ui.Row(c).Gap(10).Children(func() {
-				submit := ui.TextInput(c.Key("target"), &a.target).Label("Target URL").Placeholder("example.com or https://host:443").MaxLength(4096).Grow(1).Disabled(a.anyBusy()).Submitted()
+				submit := ui.TextInput(c.Key("target"), &a.target).Label(a.tr("Target URL")).Placeholder(a.tr("example.com or https://host:443")).MaxLength(4096).Grow(1).Disabled(a.anyBusy()).Submitted()
 				if a.running {
-					if ui.Button(c.Key("cancel"), "Cancel").Clicked() {
+					if ui.Button(c.Key("cancel"), a.tr("Cancel")).Clicked() {
 						a.cancel()
 						a.message = "Canceling…"
 					}
 				} else {
-					clicked := ui.PrimaryButton(c.Key("run"), "Run diagnostic").Disabled(a.tools.busy || a.advanced.busy || a.monitorBusy() || a.network.busy).Clicked()
+					clicked := ui.PrimaryButton(c.Key("run"), a.tr("Run diagnostic")).Disabled(a.tools.busy || a.advanced.busy || a.monitorBusy() || a.network.busy).Clicked()
 					if clicked || (submit && !a.tools.busy && !a.advanced.busy && !a.monitorBusy() && !a.network.busy) {
 						a.start()
 					}
 				}
 			})
 			ui.Row(c).Gap(12).Children(func() {
-				ui.Text(c, "Address family").FontSize(12).TextColor(t.TextMuted)
-				ui.Segmented(c.Key("family"), &a.family, "Auto", "IPv4", "IPv6").Label("Address family").Disabled(a.anyBusy())
+				ui.Text(c, a.tr("Address family")).FontSize(12).TextColor(t.TextMuted)
+				ui.Segmented(c.Key("family"), &a.family, a.tr("Auto"), a.tr("IPv4"), a.tr("IPv6")).Label(a.tr("Address family")).Disabled(a.anyBusy())
 				ui.Spacer(c)
-				ui.Text(c, "15 s timeout").FontSize(11).TextColor(t.TextMuted)
+				ui.Text(c, a.tr("15 s timeout")).FontSize(11).TextColor(t.TextMuted)
 			})
 			if a.message != "" {
-				ui.Text(c, a.message).FontSize(12).TextColor(t.TextMuted)
+				ui.Text(c, a.tr(a.message)).FontSize(12).TextColor(t.TextMuted)
 			}
 		})
 		if a.running {
 			ui.Column(c).Padding(28).Gap(10).Radius(10).Border(1, t.Border).Children(func() {
-				ui.Text(c, "Running diagnostic…").FontSize(17).Bold()
-				ui.Text(c, "Resolving the target, connecting and reading response headers. You can cancel at any time.").TextColor(t.TextMuted)
+				ui.Text(c, a.tr("Running diagnostic…")).FontSize(17).Bold()
+				ui.Text(c, a.tr("Resolving the target, connecting and reading response headers. You can cancel at any time.")).TextColor(t.TextMuted)
 			})
 		} else if a.report == nil {
 			ui.Column(c).Padding(28).Gap(8).Radius(10).Border(1, t.Border).Children(func() {
-				ui.Text(c, "Ready to diagnose").FontSize(18).Bold()
-				ui.Text(c, "Enter a host or URL to measure DNS resolution, TCP connection, TLS handshake and HTTP response headers.").TextColor(t.TextMuted)
+				ui.Text(c, a.tr("Ready to diagnose")).FontSize(18).Bold()
+				ui.Text(c, a.tr("Enter a host or URL to measure DNS resolution, TCP connection, TLS handshake and HTTP response headers.")).TextColor(t.TextMuted)
 			})
 		} else {
 			a.reportView(c, *a.report)
@@ -236,7 +232,7 @@ func (a *workspace) diagnostics(c *ui.Context) {
 }
 func (a *workspace) reportView(c *ui.Context, r diagnostic.Report) {
 	t := c.Theme()
-	ui.Textf(c, "%s · %s · %s", r.Target, r.Family, r.Started.Format("15:04:05")).FontSize(12).TextColor(t.TextMuted)
+	ui.Textf(c, a.tr("%s · %s · %s"), r.Target, r.Family, r.Started.Format("15:04:05")).FontSize(12).TextColor(t.TextMuted)
 	ui.Row(c).Gap(12).Children(func() {
 		values := []string{r.Address, r.Total.Round(time.Millisecond).String(), "—"}
 		if r.Address == "" {
@@ -246,16 +242,16 @@ func (a *workspace) reportView(c *ui.Context, r diagnostic.Report) {
 			values[2] = fmt.Sprint(r.StatusCode)
 		}
 		for i, label := range []string{"REMOTE ADDRESS", "TOTAL ELAPSED", "HTTP STATUS"} {
-			ui.Column(c.Key(label)).Grow(1).MinWidth(0).Padding(12).Gap(7).Radius(9).Background(t.Surface).Border(1, t.Border).Children(func() {
-				ui.Text(c, label).FontSize(10).Bold().TextColor(t.TextMuted)
-				ui.Text(c, values[i]).FontSize(16).Bold().FontFeatures("tnum")
+			ui.Column(c.Key(label)).Grow(1).MinWidth(0).Padding(12).Gap(7).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Children(func() {
+				ui.Text(c, a.tr(label)).FontSize(10).Bold().TextColor(t.TextMuted)
+				ui.Text(c, a.tr(values[i])).FontSize(16).Bold().FontFeatures("tnum")
 			})
 		}
 	})
 	ui.Row(c).Children(func() {
-		ui.Text(c, "Connection stages").FontSize(17).Bold()
+		ui.Text(c, a.tr("Connection stages")).FontSize(17).Bold()
 		ui.Spacer(c)
-		if ui.Button(c, "Copy report").Clicked() {
+		if ui.Button(c, a.tr("Copy report")).Clicked() {
 			mygo.Clipboard.WriteText(r.Text())
 		}
 	})
@@ -267,11 +263,8 @@ func (a *workspace) reportView(c *ui.Context, r diagnostic.Report) {
 			ui.Row(c.Key(s.Name)).Padding(13).Gap(12).AlignItems(ui.Start).Children(func() {
 				ui.Column(c).Width(82).Gap(4).Children(func() {
 					ui.Text(c, s.Name).FontSize(14).Bold()
-					stateColor := t.TextMuted
-					if s.State == "OK" {
-						stateColor = t.Accent
-					}
-					ui.Text(c, s.State).FontSize(11).Bold().TextColor(stateColor)
+					color := statusColor(t, s.State)
+					ui.Text(c, a.tr(s.State)).FontSize(11).Bold().TextColor(color)
 				})
 				ui.Text(c, s.Detail).Grow(1).MinWidth(0).FontSize(12).TextColor(t.TextMuted)
 				duration := "—"
@@ -282,28 +275,28 @@ func (a *workspace) reportView(c *ui.Context, r diagnostic.Report) {
 			})
 		}
 	})
-	ui.Text(c, "HTTP time is request write + response headers, not body transfer or exact TTFB.").FontSize(11).TextColor(t.TextMuted)
+	ui.Text(c, a.tr("HTTP time is request write + response headers, not body transfer or exact TTFB.")).FontSize(11).TextColor(t.TextMuted)
 }
 func (a *workspace) historyView(c *ui.Context) {
 	t := c.Theme()
 	ui.Scroll(c.Key("history-scroll")).Grow(1).Padding(24).Gap(12).Children(func() {
 		ui.Row(c).Children(func() {
-			ui.Textf(c, "%d / 30 runs", len(a.history)).Bold()
+			ui.Textf(c, a.tr("%d / 30 runs"), len(a.history)).Bold()
 			ui.Spacer(c)
-			if ui.Button(c, "Clear history").Disabled(len(a.history) == 0).Clicked() {
+			if ui.Button(c, a.tr("Clear history")).Disabled(len(a.history) == 0).Clicked() {
 				a.history = nil
 			}
 		})
 		if len(a.history) == 0 {
-			ui.Text(c, "No runs yet. Start a diagnostic to build session history.").TextColor(t.TextMuted)
+			ui.Text(c, a.tr("No runs yet. Start a diagnostic to build session history.")).TextColor(t.TextMuted)
 		}
 		for i, r := range a.history {
 			ui.Row(c.Key(fmt.Sprintf("history-%d", i))).Padding(12).Gap(10).Radius(8).Background(t.Surface).Border(1, t.Border).Children(func() {
 				ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
 					ui.Text(c, r.Target).Bold().SingleLine()
-					ui.Textf(c, "%s · %s · %s", r.Started.Format("15:04:05"), r.Family, r.Total.Round(time.Millisecond)).FontSize(11).TextColor(t.TextMuted)
+					ui.Textf(c, a.tr("%s · %s · %s"), r.Started.Format("15:04:05"), r.Family, r.Total.Round(time.Millisecond)).FontSize(11).TextColor(t.TextMuted)
 				})
-				if ui.Button(c, "View report").Disabled(a.running).Clicked() {
+				if ui.Button(c, a.tr("View report")).Disabled(a.running).Clicked() {
 					copy := r
 					a.report = &copy
 					a.page = 0
@@ -316,27 +309,46 @@ func main() {
 	app := mygo.App
 	app.SetName("NetScope")
 	state := &workspace{target: "example.com", tools: toolState{host: "example.com", port: "443", dnsHost: "example.com"}}
-	store, err := journal.OpenDefault()
+	dir, err := journal.DataDir()
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	lock, err := journal.AcquireInstance(dir)
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	defer lock.Close()
+	state.prefs = journal.DefaultPreferences()
+	store, err := journal.Open(dir)
 	if err != nil {
 		state.library.problem = err.Error()
 	} else {
 		state.library.init(store)
 		defer store.Close()
+		ctx, cancel := dbContext()
+		p, e := store.Preferences(ctx)
+		cancel()
+		if e == nil {
+			state.prefs = p
+		} else {
+			state.library.fail(e)
+		}
 	}
+	state.applyPreferences()
 	state.tools.onComplete = state.library.recordTools
 	state.advanced.onReport = state.library.recordProtocol
 	app.WhenReady(func() {
 		app.SetMenu(mygo.NewMenu([]*mygo.MenuItem{{Role: mygo.RoleAppMenu}, {Role: mygo.RoleEditMenu}, {Role: mygo.RoleWindowMenu}}))
-		mygo.NewWindow(mygo.WindowOptions{Title: "NetScope", Width: 1050, Height: 720, MinWidth: 800, MinHeight: 560, Content: ui.View(state.view)})
+		state.nativePulse = true
+		w := mygo.NewWindow(mygo.WindowOptions{Title: "NetScope", Width: 1050, Height: 720, MinWidth: 800, MinHeight: 560, Content: ui.View(state.view)})
+		stopPulse := state.startPulse(w)
+		w.OnClosed(func() { stopPulse(); state.shutdown(); app.Quit() })
 	})
+	app.OnQuit(state.shutdown)
 	if err := app.Run(); err != nil {
-		log.Fatal(err)
+		log.Print(err)
 	}
-	state.library.scheduler.PauseAll()
-	state.network.stop()
-	state.tools.stop()
-	state.advanced.stop()
-	if state.cancel != nil {
-		state.cancel()
-	}
+	state.shutdown()
 }

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 func latency(r Record) string {
@@ -25,7 +26,7 @@ func fields(r Record) []string {
 var headings = []string{"time_utc", "kind", "target", "route", "state", "latency_ms", "http_status", "attempts", "success", "note", "anomaly"}
 
 func csvSafe(s string) string {
-	t := strings.TrimLeft(s, " \t\r\n")
+	t := strings.TrimLeftFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) || r == 0xfeff })
 	if t != "" && strings.ContainsRune("=+-@", rune(t[0])) {
 		return "'" + s
 	}

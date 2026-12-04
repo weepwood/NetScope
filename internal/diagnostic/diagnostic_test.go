@@ -115,3 +115,36 @@ func TestOversizedHeader(t *testing.T) {
 		t.Fatal(r.Text())
 	}
 }
+
+func TestTLSOverrideCannotDisableVerification(t *testing.T) {
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	defer s.Close()
+	target, _ := Parse(s.URL)
+	r := (Engine{TLSConfig: &tls.Config{InsecureSkipVerify: true}}).Run(context.Background(), target, Auto)
+	if r.Steps[2].State != "Failed" || r.Steps[3].State != "Skipped" {
+		t.Fatal(r.Text())
+	}
+}
+func TestMalformedHTTPResponseRedaction(t *testing.T) {
+	l, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer l.Close()
+	go func() {
+		c, e := l.Accept()
+		if e != nil {
+			return
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(time.Second))
+		buf := make([]byte, 4096)
+		c.Read(buf)
+		c.Write([]byte("HTTP/1.1 private-upstream-token\r\n\r\n"))
+	}()
+	target, _ := Parse("http://" + l.Addr().String())
+	r := (Engine{}).Run(context.Background(), target, Auto)
+	if r.Steps[3].State != "Failed" || strings.Contains(r.Text(), "private-upstream-token") {
+		t.Fatal(r.Text())
+	}
+}

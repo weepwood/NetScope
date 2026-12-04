@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -44,42 +43,23 @@ type Store struct {
 }
 
 func OpenDefault() (*Store, error) {
-	base, e := os.UserConfigDir()
+	dir, e := DataDir()
 	if e != nil {
 		return nil, e
 	}
-	return Open(filepath.Join(base, "NetScope"))
+	return Open(dir)
 }
 func Open(dir string) (*Store, error) {
-	if e := os.MkdirAll(dir, 0700); e != nil {
-		return nil, e
-	}
-	info, e := os.Lstat(dir)
-	if e != nil {
-		return nil, e
-	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return nil, errors.New("data directory is not a real directory")
-	}
-	if e = os.Chmod(dir, 0700); e != nil {
+	if e := privateDir(dir); e != nil {
 		return nil, e
 	}
 	path := filepath.Join(dir, "history.sqlite3")
-	if i, e := os.Lstat(path); e == nil && !i.Mode().IsRegular() {
-		return nil, errors.New("database must be a regular file")
-	} else if e != nil && !os.IsNotExist(e) {
+	if e := privateFile(path); e != nil {
 		return nil, e
 	}
-	f, e := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
-	if e != nil {
-		return nil, e
-	}
-	f.Close()
-	if e = os.Chmod(path, 0600); e != nil {
-		return nil, e
-	}
+
 	// Use one connection and rollback journal; no background database writer.
-	db, e := sql.Open("sqlite3", path)
+	db, e := sql.Open("sqlite3", sqliteURI(path, "rwc")+"&_busy_timeout=750&_foreign_keys=on&_secure_delete=on")
 	if e != nil {
 		return nil, e
 	}
@@ -136,12 +116,19 @@ PRAGMA user_version=1;
 func (s *Store) Retention(ctx context.Context) (int, error) {
 	var n int
 	e := s.db.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='retention_days'").Scan(&n)
+	if e == nil && !validRetention(n) {
+		e = errors.New("invalid stored retention; no records deleted")
+	}
 	return n, e
 }
+func validRetention(n int) bool { return n == 7 || n == 30 || n == 90 }
 func prune(ctx context.Context, tx *sql.Tx, now time.Time) error {
 	var n int
 	if e := tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='retention_days'").Scan(&n); e != nil {
 		return e
+	}
+	if !validRetention(n) {
+		return errors.New("invalid stored retention; no records deleted")
 	}
 	if _, e := tx.ExecContext(ctx, "DELETE FROM records WHERE at_ms < ?", now.AddDate(0, 0, -n).UnixMilli()); e != nil {
 		return e

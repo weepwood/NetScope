@@ -216,7 +216,7 @@ func resolveRoute(ctx context.Context, host, family string) (string, string, err
 			continue
 		}
 		a = a.Unmap()
-		if a.IsMulticast() || a.IsUnspecified() || a.IsLinkLocalUnicast() || ip.Zone != "" {
+		if a.IsMulticast() || a.IsUnspecified() || a.IsLinkLocalUnicast() || a.String() == "255.255.255.255" || ip.Zone != "" {
 			continue
 		}
 		f := "IPv6"

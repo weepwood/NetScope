@@ -1,0 +1,286 @@
+package journal
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+const maxBackupBytes = 128 << 20
+
+type Snapshot struct {
+	Schema      int
+	Created     time.Time
+	Retention   int
+	Preferences Preferences
+	Tasks       []Task
+	Records     []Record
+}
+
+func validateTask(t Task) error {
+	if t.ID < 1 || t.ID > 1<<60 || len(t.Name) == 0 || len(t.Name) > 80 || strings.ContainsAny(t.Name, "\r\n\x00") || len(t.Target) == 0 || len(t.Target) > 1024 || strings.ContainsAny(t.Target, "\r\n\x00") || t.Kind != "TCP" && t.Kind != "HTTP" || t.IntervalSec < 30 || t.IntervalSec > 3600 || t.SlowMS < 100 || t.SlowMS > 10000 {
+		return errors.New("invalid monitor definition in backup")
+	}
+	return nil
+}
+func (b Snapshot) validate() error {
+	if b.Schema != 1 || !validRetention(b.Retention) || len(b.Tasks) > MaxTasks || len(b.Records) > MaxRecords || b.Created.IsZero() {
+		return errors.New("unsupported or invalid backup")
+	}
+	if e := b.Preferences.Validate(); e != nil {
+		return e
+	}
+	tasks := map[int64]bool{}
+	records := map[int64]bool{}
+	for _, t := range b.Tasks {
+		if e := validateTask(t); e != nil {
+			return e
+		}
+		if tasks[t.ID] {
+			return errors.New("duplicate task ID")
+		}
+		tasks[t.ID] = true
+	}
+	for _, r := range b.Records {
+		if r.ID < 1 || r.ID > 1<<60 || r.TaskID > 1<<60 || r.At.IsZero() || records[r.ID] {
+			return errors.New("invalid or duplicate record ID")
+		}
+		if e := validateRecord(r); e != nil {
+			return e
+		}
+		records[r.ID] = true
+	}
+	return nil
+}
+func (s *Store) snapshot(ctx context.Context) (Snapshot, error) {
+	// The application owns an instance lock. A read transaction ensures the
+	// snapshot is internally consistent even if another database client writes.
+	b := Snapshot{Schema: 1, Created: time.Now(), Preferences: DefaultPreferences()}
+	tx, e := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if e != nil {
+		return b, e
+	}
+	defer tx.Rollback()
+	if e = tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='retention_days'").Scan(&b.Retention); e != nil {
+		return b, e
+	}
+	rows, e := tx.QueryContext(ctx, "SELECT key,value FROM settings WHERE key IN ('language','theme','probe_count','deadline','save_history')")
+	if e != nil {
+		return b, e
+	}
+	for rows.Next() {
+		var k string
+		var v int
+		if e = rows.Scan(&k, &v); e != nil {
+			rows.Close()
+			return b, e
+		}
+		switch k {
+		case "language":
+			b.Preferences.Language = v
+		case "theme":
+			b.Preferences.Theme = v
+		case "probe_count":
+			b.Preferences.ProbeCount = v
+		case "deadline":
+			b.Preferences.Deadline = v
+		case "save_history":
+			if v != 0 && v != 1 {
+				rows.Close()
+				return b, errors.New("invalid preference")
+			}
+			b.Preferences.SaveHistory = v == 1
+		}
+	}
+	e = rows.Err()
+	rows.Close()
+	if e != nil {
+		return b, e
+	}
+	rows, e = tx.QueryContext(ctx, "SELECT id,name,kind,target,interval_sec,slow_ms FROM tasks ORDER BY id LIMIT ?", MaxTasks+1)
+	if e != nil {
+		return b, e
+	}
+	for rows.Next() {
+		var t Task
+		if e = rows.Scan(&t.ID, &t.Name, &t.Kind, &t.Target, &t.IntervalSec, &t.SlowMS); e != nil {
+			rows.Close()
+			return b, e
+		}
+		b.Tasks = append(b.Tasks, t)
+	}
+	e = rows.Err()
+	rows.Close()
+	if e != nil {
+		return b, e
+	}
+	rows, e = tx.QueryContext(ctx, "SELECT "+columns+" FROM records ORDER BY id LIMIT ?", MaxRecords+1)
+	if e != nil {
+		return b, e
+	}
+	for rows.Next() {
+		r, e := scan(rows)
+		if e != nil {
+			rows.Close()
+			return b, e
+		}
+		b.Records = append(b.Records, r)
+	}
+	e = rows.Err()
+	rows.Close()
+	if e != nil {
+		return b, e
+	}
+	if e = b.validate(); e != nil {
+		return b, e
+	}
+	return b, tx.Commit()
+}
+func (s *Store) Backup(ctx context.Context) (string, error) {
+	b, e := s.snapshot(ctx)
+	if e != nil {
+		return "", e
+	}
+	dir := filepath.Join(s.Dir, "backups")
+	if e = privateDir(dir); e != nil {
+		return "", e
+	}
+	f, e := os.CreateTemp(dir, "netscope-"+time.Now().Format("20060102-150405")+"-*.tmp")
+	if e != nil {
+		return "", e
+	}
+	path := f.Name()
+	defer os.Remove(path)
+	enc := json.NewEncoder(f)
+	if e = enc.Encode(b); e != nil {
+		f.Close()
+		return "", e
+	}
+	info, e := f.Stat()
+	if e != nil || info.Size() > maxBackupBytes {
+		f.Close()
+		return "", errors.New("backup exceeds size limit")
+	}
+	if e = f.Sync(); e != nil {
+		f.Close()
+		return "", e
+	}
+	if e = f.Close(); e != nil {
+		return "", e
+	}
+	final := strings.TrimSuffix(path, ".tmp") + ".json"
+	// The random temporary filename makes a collision unlikely; Link prevents overwrite.
+	if e = os.Link(path, final); e != nil {
+		return "", e
+	}
+	return final, nil
+}
+func (s *Store) Backups() ([]string, error) {
+	dir := filepath.Join(s.Dir, "backups")
+	if e := privateDir(dir); e != nil {
+		return nil, e
+	}
+	entries, e := os.ReadDir(dir)
+	if e != nil {
+		return nil, e
+	}
+	var names []string
+	for _, v := range entries {
+		if v.Type().IsRegular() && strings.HasPrefix(v.Name(), "netscope-") && strings.HasSuffix(v.Name(), ".json") {
+			names = append(names, v.Name())
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(names)))
+	if len(names) > 50 {
+		names = names[:50]
+	}
+	return names, nil
+}
+func (s *Store) loadBackup(name string) (Snapshot, error) {
+	var b Snapshot
+	if name == "" || filepath.Base(name) != name || !strings.HasPrefix(name, "netscope-") || !strings.HasSuffix(name, ".json") {
+		return b, errors.New("invalid backup selection")
+	}
+	dir := filepath.Join(s.Dir, "backups")
+	if e := privateDir(dir); e != nil {
+		return b, e
+	}
+	path := filepath.Join(dir, name)
+	i, e := os.Lstat(path)
+	if e != nil {
+		return b, e
+	}
+	if !i.Mode().IsRegular() || i.Size() > maxBackupBytes {
+		return b, errors.New("invalid backup file")
+	}
+	f, e := os.Open(path)
+	if e != nil {
+		return b, e
+	}
+	defer f.Close()
+	d := json.NewDecoder(io.LimitReader(f, maxBackupBytes+1))
+	d.DisallowUnknownFields()
+	if e = d.Decode(&b); e != nil {
+		return b, errors.New("invalid backup JSON")
+	}
+	if e = d.Decode(new(any)); e != io.EOF {
+		return b, errors.New("unexpected trailing backup data")
+	}
+	return b, b.validate()
+}
+
+// Restore replaces known tables transactionally after validating a logical backup.
+// A new pre-restore backup is mandatory. No arbitrary SQL or file replacement.
+func (s *Store) Restore(ctx context.Context, name string) (string, error) {
+	b, e := s.loadBackup(name)
+	if e != nil {
+		return "", e
+	}
+	safety, e := s.Backup(ctx)
+	if e != nil {
+		return "", fmt.Errorf("pre-restore backup failed: %w", e)
+	}
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return safety, e
+	}
+	defer tx.Rollback()
+	if _, e = tx.ExecContext(ctx, "DELETE FROM records; DELETE FROM tasks;"); e != nil {
+		return safety, e
+	}
+	if _, e = tx.ExecContext(ctx, "UPDATE settings SET value=? WHERE key='retention_days'", b.Retention); e != nil {
+		return safety, e
+	}
+	if e = writePrefs(ctx, tx, b.Preferences); e != nil {
+		return safety, e
+	}
+	var maxTaskID int64
+	for _, t := range b.Tasks {
+		if _, e = tx.ExecContext(ctx, "INSERT INTO tasks(id,name,kind,target,interval_sec,slow_ms) VALUES(?,?,?,?,?,?)", t.ID, t.Name, t.Kind, t.Target, t.IntervalSec, t.SlowMS); e != nil {
+			return safety, e
+		}
+		maxTaskID = max(maxTaskID, t.ID)
+	}
+	for _, r := range b.Records {
+		if _, e = tx.ExecContext(ctx, "INSERT INTO records(id,at_ms,kind,target,route,state,task_id,latency_ms,http_status,attempts,success,note,anomaly) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", r.ID, r.At.UnixMilli(), r.Kind, r.Target, r.Route, r.State, r.TaskID, r.LatencyMS, r.HTTPStatus, r.Attempts, r.Success, r.Note, r.Anomaly); e != nil {
+			return safety, e
+		}
+		maxTaskID = max(maxTaskID, r.TaskID)
+	}
+	// Preserve a monotonic task sequence, including orphaned observations.
+	if _, e = tx.ExecContext(ctx, "INSERT INTO sqlite_sequence(name,seq) SELECT 'tasks',? WHERE NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='tasks')", maxTaskID); e != nil {
+		return safety, e
+	}
+	if _, e = tx.ExecContext(ctx, "UPDATE sqlite_sequence SET seq=max(seq,?) WHERE name='tasks'", maxTaskID); e != nil {
+		return safety, e
+	}
+	return safety, tx.Commit()
+}

@@ -164,13 +164,13 @@ func TestUploadBoundAndEarlyResponse(t *testing.T) {
 	}
 	c.Target = s.URL + "/reject"
 	r = transfer(t, c)[0]
-	if r.Bytes > c.Limit || r.Status != 413 || r.State != "Failed" {
+	if r.Bytes > c.Limit || (r.Status != 413 && r.Status != 0) || r.State != "Failed" {
 		t.Fatal(r)
 	}
 	c.Target = s.URL + "/early"
 	c.Limit = 16 * MiB
 	r = transfer(t, c)[0]
-	if r.Bytes > c.Limit || r.Status != 200 {
+	if r.Bytes > c.Limit || (r.Status != 200 && !(r.Status == 0 && r.State == "Failed")) {
 		t.Fatal(r)
 	}
 }

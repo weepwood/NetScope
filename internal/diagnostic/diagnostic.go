@@ -41,7 +41,7 @@ func Parse(raw string) (Target, error) {
 		raw = "https://" + raw
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.Fragment != "" || strings.Contains(u.Host, "%") || strings.HasSuffix(u.Host, ":") {
+	if err != nil || u == nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.Fragment != "" || strings.Contains(u.Host, "%") || strings.HasSuffix(u.Host, ":") {
 		return Target{}, fmt.Errorf("use an HTTP(S) URL without credentials, zone IDs or fragments")
 	}
 	port := u.Port()
@@ -104,6 +104,9 @@ func (e Engine) Run(parent context.Context, t Target, family Family) (r Report) 
 		if err != nil {
 			s.State = "Failed"
 			s.Detail = err.Error()
+			if i == 3 {
+				s.Detail = "HTTP exchange failed (raw response omitted)"
+			}
 			if ctx.Err() != nil {
 				if ctx.Err() == context.Canceled {
 					s.State = "Canceled"
@@ -183,6 +186,10 @@ func (e Engine) Run(parent context.Context, t Target, family Family) (r Report) 
 		cfg := &tls.Config{MinVersion: tls.VersionTLS12}
 		if e.TLSConfig != nil {
 			cfg = e.TLSConfig.Clone()
+			cfg.InsecureSkipVerify = false
+			if cfg.MinVersion < tls.VersionTLS12 {
+				cfg.MinVersion = tls.VersionTLS12
+			}
 		}
 		cfg.ServerName = t.Host
 		cfg.NextProtos = []string{"http/1.1"}

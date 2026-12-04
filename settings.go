@@ -1,0 +1,226 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"netscope/internal/journal"
+)
+
+type settingsState struct {
+	initialized bool
+	draft       journal.Preferences
+	backups     []string
+	selected    string
+	confirm     bool
+	notice      string
+}
+
+func (a *workspace) applyPreferences() {
+	a.library.historyDisabled = !a.prefs.SaveHistory
+	a.tools.count = a.prefs.ProbeCount
+	for i := range a.advanced.forms {
+		a.advanced.forms[i].deadline = a.prefs.Deadline
+	}
+	a.advanced.defaultDeadline = a.prefs.Deadline
+	a.advanced.configuredDefaults = true
+}
+func (a *workspace) refreshBackups() {
+	if a.library.store == nil {
+		return
+	}
+	s := &a.settings
+	list, e := a.library.store.Backups()
+	if e != nil {
+		s.notice = e.Error()
+		return
+	}
+	s.backups = list
+	found := false
+	for _, v := range list {
+		if v == s.selected {
+			found = true
+		}
+	}
+	if !found {
+		s.selected = ""
+		if len(list) > 0 {
+			s.selected = list[0]
+		}
+	}
+}
+func (a *workspace) saveSettings() {
+	s := &a.settings
+	if a.anyBusy() || a.library.scheduler.EnabledCount() > 0 {
+		return
+	}
+	if e := s.draft.Validate(); e != nil {
+		s.notice = e.Error()
+		return
+	}
+	if a.library.store != nil {
+		ctx, cancel := dbContext()
+		e := a.library.store.SetPreferences(ctx, s.draft)
+		cancel()
+		if e != nil {
+			s.notice = e.Error()
+			return
+		}
+	}
+	a.prefs = s.draft
+	a.applyPreferences()
+	if !a.prefs.SaveHistory {
+		a.history = nil
+	}
+	s.notice = "Preferences applied"
+	if a.library.store == nil {
+		s.notice = "Preferences applied for this session only"
+	}
+}
+func (a *workspace) settingsView(c *ui.Context) {
+	s := &a.settings
+	t := c.Theme()
+	if !s.initialized {
+		s.initialized = true
+		s.draft = a.prefs
+		a.refreshBackups()
+	}
+	locked := a.anyBusy() || a.library.scheduler.EnabledCount() > 0
+	ui.Scroll(c.Key("settings-scroll")).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
+		ui.Column(c).Padding(14).Gap(12).Background(t.Surface).Border(1, t.Border).Radius(cardRadius).Children(func() {
+			ui.Text(c, a.tr("Appearance")).FontSize(16).Bold()
+			ui.Row(c).Gap(10).Wrap().Children(func() {
+				ui.Text(c, a.tr("Language")).Width(115).FontSize(12)
+				ui.Segmented(c.Key("language"), &s.draft.Language, "English", "简体中文").Label(a.tr("Language")).Disabled(locked)
+			})
+			ui.Row(c).Gap(10).Wrap().Children(func() {
+				ui.Text(c, a.tr("Theme")).Width(115).FontSize(12)
+				ui.Segmented(c.Key("theme"), &s.draft.Theme, a.tr("System"), a.tr("Light"), a.tr("Dark")).Disabled(locked)
+			})
+			ui.Divider(c)
+			ui.Text(c, a.tr("Diagnostic defaults")).FontSize(16).Bold()
+			ui.Row(c).Gap(10).Wrap().Children(func() {
+				ui.Text(c, a.tr("Samples per family")).Width(115).FontSize(12)
+				ui.Segmented(c.Key("default-count"), &s.draft.ProbeCount, "5", "10", "20").Disabled(locked)
+			})
+			ui.Row(c).Gap(10).Wrap().Children(func() {
+				ui.Text(c, a.tr("Protocol deadline")).Width(115).FontSize(12)
+				ui.Segmented(c.Key("default-deadline"), &s.draft.Deadline, "10 s", "20 s", "60 s").Disabled(locked)
+			})
+			ui.Divider(c)
+			ui.Text(c, a.tr("Privacy")).FontSize(16).Bold()
+			ui.Checkbox(c.Key("history-enabled"), &s.draft.SaveHistory, a.tr("Save diagnostic history")).Disabled(locked)
+			ui.Text(c, a.tr("Disabling history prevents new records and monitoring; existing history remains.")).FontSize(11).TextColor(t.TextMuted)
+			if locked {
+				ui.Text(c, a.tr("Pause monitors and finish active tasks before changing settings.")).FontSize(11).TextColor(t.TextMuted)
+			}
+			ui.Row(c).Gap(8).Children(func() {
+				ui.Spacer(c)
+				if ui.Button(c, a.tr("Reset defaults")).Disabled(locked).Clicked() {
+					s.draft = journal.DefaultPreferences()
+				}
+				if ui.PrimaryButton(c, a.tr("Apply settings")).Disabled(locked || s.draft == a.prefs).Clicked() {
+					a.saveSettings()
+				}
+			})
+		})
+		ui.Column(c).Padding(14).Gap(10).Radius(9).Border(1, t.Border).Background(t.Surface).Children(func() {
+			ui.Text(c, a.tr("Backup and recovery")).FontSize(16).Bold()
+			if a.library.store == nil {
+				ui.Text(c, a.tr("Local database unavailable")).FontSize(12).TextColor(t.TextMuted)
+				return
+			}
+			ui.Text(c, a.tr("Logical JSON backups contain local history, monitor definitions and preferences. They are not encrypted.")).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, filepath.Join(a.library.store.Dir, "backups")).FontSize(11).TextColor(t.TextMuted)
+			ui.Row(c).Gap(8).Wrap().Children(func() {
+				if ui.Button(c, a.tr("Create backup")).Disabled(locked).Clicked() {
+					ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+					path, e := a.library.store.Backup(ctx)
+					cancel()
+					if e != nil {
+						s.notice = e.Error()
+					} else {
+						s.notice = a.tr("Backup created") + ": " + filepath.Base(path)
+						a.refreshBackups()
+						s.selected = filepath.Base(path)
+					}
+				}
+				if ui.Button(c, a.tr("Refresh backups")).Clicked() {
+					s.confirm = false
+					a.refreshBackups()
+				}
+			})
+			if len(s.backups) > 0 {
+				if ui.Select(c.Key("backup-selection"), &s.selected, s.backups).Disabled(locked).Changed() {
+					s.confirm = false
+				}
+				if !s.confirm {
+					if ui.Button(c, a.tr("Restore selected backup")).Disabled(locked).Clicked() {
+						s.confirm = true
+					}
+				} else {
+					ui.Text(c, a.tr("Restore replaces current records, monitor definitions and settings. A safety backup is created first.")).FontSize(12).Bold()
+					ui.Row(c).Gap(8).Children(func() {
+						if ui.Button(c, a.tr("Cancel")).Clicked() {
+							s.confirm = false
+						}
+						if ui.Button(c, a.tr("Confirm restore")).Disabled(locked).Clicked() {
+							a.restoreSelected()
+						}
+					})
+				}
+			} else {
+				ui.Text(c, a.tr("No backups yet")).FontSize(11).TextColor(t.TextMuted)
+			}
+		})
+		if s.notice != "" {
+			ui.Text(c, a.tr(s.notice)).FontSize(12).TextColor(t.TextMuted)
+		}
+	})
+}
+func (a *workspace) restoreSelected() {
+	s := &a.settings
+	if a.anyBusy() || a.library.scheduler.EnabledCount() > 0 || !s.confirm || a.library.store == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	safety, e := a.library.store.Restore(ctx, s.selected)
+	if e != nil {
+		s.notice = e.Error()
+		if safety != "" {
+			s.notice += " · " + filepath.Base(safety)
+		}
+		return
+	}
+	store := a.library.store
+	a.library = libraryState{}
+	a.library.init(store)
+	prefCtx, prefCancel := dbContext()
+	defer prefCancel()
+	p, e := store.Preferences(prefCtx)
+	if e != nil {
+		a.library.fail(e)
+	} else {
+		a.prefs = p
+	}
+	a.applyPreferences()
+	a.history = nil
+	a.report = nil
+	a.tools.samples = nil
+	a.tools.records = nil
+	a.advanced.results = [5]advancedResult{}
+	a.network.route = nil
+	a.network.rounds = nil
+	a.network.transfers = nil
+	a.network.points = nil
+	a.network.labels = nil
+	a.network.ip = nil
+	s.confirm = false
+	s.draft = a.prefs
+	a.refreshBackups()
+	s.notice = fmt.Sprintf("%s: %s", a.tr("Restore complete; safety backup"), filepath.Base(safety))
+}
