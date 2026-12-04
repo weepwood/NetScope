@@ -39,6 +39,7 @@ type Config struct {
 	LocalDNS  bool
 	Repeat    bool
 	HTTP1Only bool
+	HTTP3Only bool
 	Message   string
 	Timeout   time.Duration
 }
@@ -112,6 +113,9 @@ func prepare(c Config) (prepared, error) {
 			return p, e
 		}
 		p.target = u
+	}
+	if c.HTTP3Only && (c.Mode != HTTP || p.target.Scheme != "https" || c.Proxy != "" || c.Compare || c.LocalDNS || c.Repeat || c.HTTP1Only || c.Username != "" || c.Password != "") {
+		return p, fmt.Errorf("HTTP/3 requires direct HTTPS, no proxy, repeat or HTTP/1.1 override")
 	}
 	if len(c.Username) > 255 || len(c.Password) > 255 || strings.ContainsAny(c.Username+c.Password, "\r\n\x00") {
 		return p, fmt.Errorf("invalid proxy credentials")

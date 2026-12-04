@@ -189,6 +189,13 @@ func (e Engine) Run(parent context.Context, c Config, report func(Report), event
 	if event == nil {
 		event = func(string, Event) {}
 	}
+	if c.HTTP3Only {
+		if parent.Err() != nil {
+			return parent.Err()
+		}
+		report(e.http3Request(parent, p))
+		return parent.Err()
+	}
 	routes := []*url.URL{p.proxy}
 	if c.Compare {
 		routes = []*url.URL{nil, p.proxy}

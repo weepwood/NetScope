@@ -95,3 +95,12 @@
 - 新增真实回环 DoH/HTTP2、DoT、证书/响应/取消校验、地址对照、TCP Hold 单连接被动观察及历史、十轮节奏路由预算与真实回环取消测试；修复旧 DNS 双协议端口竞争夹具。
 - 14 张 p9-*.png；检查会话、路由矩阵、DNS 对照、TCP Hold 代表截图。根目录 macOS ARM64 本地编译产物约 23M。
 - 主体提交已有隔离真实窗口验收；补充代码未再次启动真实窗口，未访问正式历史或公网，未推送、未打包、未发布。原生 MTR 和 QUIC/HTTP3 仍未实现。
+
+
+## P10 验收 · v0.11.0
+
+- 171 个顶层测试（155 + 16），全量 go test、go vet、go test -race、go build、git diff --check 通过。
+- 实际回环 IPv4/IPv6 ICMP、两轮取消、引用回包关联；真实 HTTP/3 QUIC、证书失败、重定向拦截与无 TCP fallback；DoQ framing、AD 声明；TCP Echo 匹配/不匹配/超时；计划授权及 schema 3→4 与备份兼容。
+- 4 张 p10-*.png，已复查标题同步、原生模式和 Echo 授权按钮；既有 17 页渲染矩阵继续回归。
+- 隔离 HOME 启动真实原生窗口 1050×720、schema 4、同目录第二实例拒绝；测试进程结束。RSS 116160 KiB、CPU 3.5% 单次采样；本地 arm64 产物约 26 MiB。
+- 未访问正式历史或主动公网测试，未推送、打包、发布。多跳实网、并发持续 MTR、DNSSEC 独立验证与 Windows/Linux 实机仍待完成。详见 [P10](P10.md)。

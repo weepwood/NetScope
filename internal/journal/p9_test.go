@@ -84,7 +84,7 @@ func TestSessionBackupAndV2Migration(t *testing.T) {
 		t.Fatal(e)
 	}
 	b, e := s.loadBackup(filepath.Base(p))
-	if e != nil || b.Schema != 3 || len(b.Sessions) != 1 {
+	if e != nil || b.Schema != 4 || len(b.Sessions) != 1 {
 		t.Fatal(b, e)
 	}
 	raw, e := os.ReadFile(p)

@@ -91,7 +91,7 @@ func TestPresetBackupV2AndLegacyV1(t *testing.T) {
 		t.Fatal(e)
 	}
 	b, e := s.loadBackup(filepath.Base(p))
-	if e != nil || b.Schema != 3 || len(b.Presets) != 1 {
+	if e != nil || b.Schema != 4 || len(b.Presets) != 1 {
 		t.Fatal(b, e)
 	}
 	if e = s.DeletePreset(ctx, id); e != nil {

@@ -12,6 +12,7 @@ func (a *workspace) navigate(page int) {
 	a.library.confirmClear = false
 	a.library.confirmDelete = 0
 	a.network.authorized = false
+	a.tools.holdEchoAuthorized = false
 	a.analysis.remove = 0
 	a.sessions.revoke()
 	a.sessions.remove = ""

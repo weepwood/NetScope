@@ -14,6 +14,7 @@ type advancedForm struct {
 	initialized                            bool
 	target, proxy, user, password, message string
 	compare, repeat, http1, auth, localDNS bool
+	http3                                  bool
 	deadline                               int
 }
 type liveEvent struct {
@@ -81,7 +82,7 @@ func (s *advancedState) start(page int) {
 	}
 	f := s.form(page)
 	v := &s.results[page-5]
-	c := protocol.Config{Mode: modeForPage(page), Target: f.target, Proxy: strings.TrimSpace(f.proxy), Compare: f.compare, LocalDNS: f.localDNS, Repeat: f.repeat && page != 6 && page != 8 && page != 9, HTTP1Only: f.http1, Message: f.message, Timeout: []time.Duration{10 * time.Second, 20 * time.Second, 60 * time.Second}[f.deadline]}
+	c := protocol.Config{Mode: modeForPage(page), Target: f.target, Proxy: strings.TrimSpace(f.proxy), Compare: f.compare, LocalDNS: f.localDNS, Repeat: f.repeat && page != 6 && page != 8 && page != 9, HTTP1Only: f.http1, HTTP3Only: page == 5 && f.http3, Message: f.message, Timeout: []time.Duration{10 * time.Second, 20 * time.Second, 60 * time.Second}[f.deadline]}
 	if f.auth {
 		c.Username = f.user
 		c.Password = f.password
@@ -191,7 +192,19 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 					s.start(page)
 				}
 			})
-			if page != 6 {
+			if page == 5 {
+				if ui.Checkbox(c.Key("http3"), &f.http3, a.tr("HTTP/3 only (QUIC)")).Disabled(locked).Changed() && f.http3 {
+					f.proxy = ""
+					f.user = ""
+					f.password = ""
+					f.compare = false
+					f.auth = false
+					f.localDNS = false
+					f.repeat = false
+					f.http1 = false
+				}
+			}
+			if page != 6 && !(page == 5 && f.http3) {
 				ui.Text(c, a.tr("PROXY (optional except Proxy Inspector)")).FontSize(11).Bold().TextColor(t.TextMuted)
 				ui.TextInput(c.Key("proxy"), &f.proxy).Label(a.tr("Proxy endpoint")).Placeholder(a.tr("http://127.0.0.1:8080 · socks5://127.0.0.1:1080")).MaxLength(256).Disabled(locked)
 				ui.Row(c).Gap(12).Wrap().Children(func() {
@@ -219,14 +232,17 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 					ui.Text(c, a.tr("Deadline / request")).FontSize(11).TextColor(t.TextMuted)
 					ui.Segmented(c.Key("deadline"), &f.deadline, a.tr("10 s"), a.tr("20 s"), a.tr("60 s")).Label(a.tr("Deadline")).Disabled(locked)
 				})
-				if page == 5 || page == 7 {
+				if (page == 5 || page == 7) && !f.http3 {
 					ui.Checkbox(c.Key("repeat"), &f.repeat, a.tr("Repeat for reuse")).Disabled(locked)
 				}
-				if page != 9 {
+				if page != 9 && !f.http3 {
 					ui.Checkbox(c.Key("http1"), &f.http1, a.tr("HTTP/1.1 only")).Disabled(locked)
 				}
 			})
 			note := "Explicit GET · no redirects, cookies or system proxy · body capped at 1 MiB."
+			if page == 5 && f.http3 {
+				note = "Direct HTTPS over QUIC only; no TCP fallback, proxy or 0-RTT."
+			}
 			if page == 6 {
 				note = "Handshake only · normal certificate verification · no HTTP request."
 			}

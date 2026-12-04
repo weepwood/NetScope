@@ -23,8 +23,8 @@ func encryptedResolver(raw string) (string, error) {
 	if e != nil || u == nil || len(raw) > 512 || u.User != nil || u.Opaque != "" || u.Hostname() == "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") || strings.Contains(u.Host, "%") || strings.HasSuffix(u.Host, ":") {
 		return "", errors.New("invalid encrypted DNS endpoint")
 	}
-	if u.Scheme != "https" && u.Scheme != "tls" {
-		return "", errors.New("use HTTPS for DoH or tls:// for DoT")
+	if u.Scheme != "https" && u.Scheme != "tls" && u.Scheme != "quic" {
+		return "", errors.New("use HTTPS for DoH, tls:// for DoT or quic:// for DoQ")
 	}
 	host, e := Host(strings.ToLower(u.Hostname()))
 	if e != nil {
@@ -38,9 +38,9 @@ func encryptedResolver(raw string) (string, error) {
 		}
 		port = strconv.Itoa(n)
 	}
-	if u.Scheme == "tls" {
+	if u.Scheme == "tls" || u.Scheme == "quic" {
 		if u.Path != "" && u.Path != "/" {
-			return "", errors.New("DoT endpoint must not contain a path")
+			return "", errors.New("DoT/DoQ endpoint must not contain a path")
 		}
 		if port == "" {
 			port = "853"
@@ -79,6 +79,9 @@ func encryptedExchange(ctx context.Context, server string, wire []byte, trust *t
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if trust != nil {
 		cfg.RootCAs = trust.RootCAs
+	}
+	if u.Scheme == "quic" {
+		return doqExchange(ctx, u, wire, cfg)
 	}
 	if u.Scheme == "https" {
 		tr := &http.Transport{TLSClientConfig: cfg, ForceAttemptHTTP2: true, DisableCompression: true, DisableKeepAlives: true, MaxResponseHeaderBytes: 16 << 10}

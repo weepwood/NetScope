@@ -162,7 +162,7 @@ func exchangeTrusted(ctx context.Context, host, server, kind string, trust *tls.
 		return nil, "", false, e
 	}
 	q := dnsmessage.Message{Header: dnsmessage.Header{ID: binary.BigEndian.Uint16(id[:]), RecursionDesired: true}, Questions: []dnsmessage.Question{{Name: name, Type: typ, Class: dnsmessage.ClassINET}}}
-	if strings.HasPrefix(server, "https://") {
+	if strings.HasPrefix(server, "https://") || strings.HasPrefix(server, "quic://") {
 		q.ID = 0
 	}
 	wire, e := q.Pack()
@@ -297,6 +297,11 @@ func exchangeTrusted(ctx context.Context, host, server, kind string, trust *tls.
 		}
 	}
 	detail := transport + " · DNS response (not DNSSEC validated)"
+	if m.AuthenticData {
+		detail += " · Resolver AD=1 (assertion only)"
+	} else {
+		detail += " · Resolver AD=0"
+	}
 	if truncated {
 		detail += " · Display limited to 128 records"
 	}

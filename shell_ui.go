@@ -50,7 +50,7 @@ func (a *workspace) sidebar(c *ui.Context) {
 			ui.Box(c).Size(6, 6).Radius(3).Background(t.Success)
 			ui.Text(c, a.tr("LOCAL ONLY")).FontSize(10).Bold().TextColor(t.TextMuted)
 			ui.Spacer(c)
-			ui.Text(c, "v0.10.0").FontSize(10).TextColor(t.TextMuted)
+			ui.Text(c, "v0.11.0").FontSize(10).TextColor(t.TextMuted)
 		})
 	})
 }
@@ -62,10 +62,9 @@ func (a *workspace) header(c *ui.Context) {
 			ui.Row(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Children(func() { ui.Icon(c, navIcons[pages[a.page].icon]).FontSize(21).TextColor(t.Accent) })
 		})
 		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-			title := ui.Text(c.Key("page-title"), a.tr(pages[a.page].title)).FontSize(21).Bold()
-			if !c.Preferences().ReduceMotion {
-				title.ContentTransition(ui.ContentTransition{Animation: &microMotion})
-			}
+			// The title is semantic navigation state, not outgoing animated content.
+			// Update it atomically with the page icon and description.
+			ui.Text(c.Key("page-title"), a.tr(pages[a.page].title)).FontSize(21).Bold()
 			ui.Text(c, a.tr(pages[a.page].description)).FontSize(11).TextColor(t.TextMuted)
 		})
 	})

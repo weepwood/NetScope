@@ -57,6 +57,9 @@ func (s Session) Validate() error {
 	if s.Plan.ProxyOrigin != "" && !validOrigin(s.Plan.ProxyOrigin, true) {
 		return bad
 	}
+	if !validPlanOptions(s.Plan) {
+		return bad
+	}
 	expected := kinds(s.Plan)
 	if len(s.Stages) != len(expected) {
 		return bad
@@ -97,10 +100,7 @@ func (s Session) Validate() error {
 		if st.Kind != "Connection" && (len(st.Steps) > 0 || st.HTTPStatus != 0) || st.Kind != "TCP stability" && len(st.TCP) > 0 || st.Kind != "Repeated route" && len(st.Rounds) > 0 || st.Kind != "Protocol observation" && len(st.Observations) > 0 {
 			return bad
 		}
-		limit := 10
-		if s.Plan.LongTCP {
-			limit = 30
-		}
+		limit, _ := tcpSettings(s.Plan)
 		if st.Kind == "Connection" && st.State != "Skipped" && len(st.Steps) != 4 {
 			return bad
 		}
@@ -164,7 +164,10 @@ func (s Session) Validate() error {
 			if !r.HasHeaders && r.HTTPStatus != 0 || r.HasHeaders && r.HTTPStatus == 0 || r.Reads == 0 && (r.FirstRead != 0 || r.MaxReadGap != 0 || r.ReadTail != 0) || r.Reads < 2 && r.MaxReadGap != 0 {
 				return bad
 			}
-			if r.Route != []string{"Direct", "Proxy"}[j] || j == 1 && s.Plan.ProxyOrigin == "" || !validState(r.State) || r.Offset < at || !validDuration(r.Offset) || !validDuration(r.Total) || r.Offset+r.Total > st.Duration || !validHTTP(r.HTTPStatus) || !validHTTP(r.CONNECT) || !oneOf(r.HTTPVersion, "", "HTTP/1.0", "HTTP/1.1", "HTTP/2.0") || r.Reads < 0 || r.Reads > 1048577 || r.Bytes < 0 || r.Bytes > 1048577 || len(r.ReadSamples) > 64 || int64(len(r.ReadSamples)) > r.Reads || len(r.Events) > 20 || len(r.Spans) > 64 {
+			if r.Route != []string{"Direct", "Proxy"}[j] || j == 1 && s.Plan.ProxyOrigin == "" || !validState(r.State) || r.Offset < at || !validDuration(r.Offset) || !validDuration(r.Total) || r.Offset+r.Total > st.Duration || !validHTTP(r.HTTPStatus) || !validHTTP(r.CONNECT) || !oneOf(r.HTTPVersion, "", "HTTP/1.0", "HTTP/1.1", "HTTP/2.0", "HTTP/3.0") || r.Reads < 0 || r.Reads > 1048577 || r.Bytes < 0 || r.Bytes > 1048577 || len(r.ReadSamples) > 64 || int64(len(r.ReadSamples)) > r.Reads || len(r.Events) > 20 || len(r.Spans) > 64 {
+				return bad
+			}
+			if (r.HTTPVersion == "HTTP/3.0" && !s.Plan.HTTP3) || (s.Plan.HTTP3 && r.HasHeaders && r.HTTPVersion != "HTTP/3.0") || s.Plan.HTTP3 && r.CONNECT != 0 {
 				return bad
 			}
 			if r.Remote != "" {
@@ -221,5 +224,5 @@ func validReads(rows []Read, total time.Duration) bool {
 }
 
 func validSpanName(v string) bool {
-	return oneOf(v, "Acquire connection", "Client DNS", "Target DNS (local)", "TCP connect", "TLS handshake", "Request written", "First response byte", "Response headers", "Proxy CONNECT response", "SOCKS5 connection", "Response body", "SSE observation")
+	return oneOf(v, "Acquire connection", "Client DNS", "Target DNS (local)", "TCP connect", "TLS handshake", "Request written", "First response byte", "Response headers", "Proxy CONNECT response", "SOCKS5 connection", "Response body", "SSE observation", "QUIC handshake")
 }

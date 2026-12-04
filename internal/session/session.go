@@ -26,6 +26,8 @@ const MaxEncoded = 128 << 10
 type Config struct {
 	Target, Family, Proxy, Username, Password string
 	LongTCP, Route, Stream                    bool
+	SkipTCP, NativeRoute, HTTP3               bool
+	TCPCount                                  int
 }
 
 // Plan stores no path, query, credentials or payload. Each stage is one
@@ -33,6 +35,10 @@ type Config struct {
 type Plan struct {
 	Origin, Family, ProxyOrigin string
 	LongTCP, Route, Stream      bool
+	SkipTCP                     bool `json:",omitempty"`
+	NativeRoute                 bool `json:",omitempty"`
+	HTTP3                       bool `json:",omitempty"`
+	TCPCount                    int  `json:",omitempty"`
 }
 type Step struct {
 	Name, State string
@@ -111,13 +117,16 @@ func plan(c Config) (Plan, diagnostic.Target, error) {
 	if c.Family != "Auto" && c.Family != "IPv4" && c.Family != "IPv6" {
 		return p, t, errors.New("invalid session family")
 	}
-	p = Plan{Origin: t.URL.Scheme + "://" + t.URL.Host, Family: c.Family, LongTCP: c.LongTCP, Route: c.Route, Stream: c.Stream}
-	if c.Stream || c.Proxy != "" {
+	p = Plan{Origin: t.URL.Scheme + "://" + t.URL.Host, Family: c.Family, LongTCP: c.LongTCP, Route: c.Route, Stream: c.Stream, SkipTCP: c.SkipTCP, NativeRoute: c.NativeRoute, HTTP3: c.HTTP3, TCPCount: c.TCPCount}
+	if !validPlanOptions(p) {
+		return Plan{}, t, errors.New("invalid session plan options")
+	}
+	if c.Stream || c.Proxy != "" || c.HTTP3 {
 		mode := protocol.HTTP
 		if c.Stream {
 			mode = protocol.SSE
 		}
-		if e = protocol.Validate(protocol.Config{Mode: mode, Target: t.URL.String(), Proxy: c.Proxy, Username: c.Username, Password: c.Password, Compare: c.Proxy != "", Timeout: 10 * time.Second}); e != nil {
+		if e = protocol.Validate(protocol.Config{Mode: mode, Target: t.URL.String(), Proxy: c.Proxy, Username: c.Username, Password: c.Password, Compare: c.Proxy != "", HTTP3Only: c.HTTP3, Timeout: 10 * time.Second}); e != nil {
 			return Plan{}, t, e
 		}
 		if c.Proxy != "" {
@@ -137,11 +146,14 @@ func plan(c Config) (Plan, diagnostic.Target, error) {
 }
 func Validate(c Config) error { _, _, e := plan(c); return e }
 func kinds(p Plan) []string {
-	out := []string{"Connection", "TCP stability"}
+	out := []string{"Connection"}
+	if !p.SkipTCP {
+		out = append(out, "TCP stability")
+	}
 	if p.Route {
 		out = append(out, "Repeated route")
 	}
-	if p.Stream || p.ProxyOrigin != "" {
+	if p.Stream || p.ProxyOrigin != "" || p.HTTP3 {
 		out = append(out, "Protocol observation")
 	}
 	return out
@@ -189,10 +201,7 @@ func Run(parent context.Context, c Config, notify func(string, int)) (Session, e
 					st.State = "Unavailable"
 				}
 			case "TCP stability":
-				count, interval := 10, 300*time.Millisecond
-				if p.LongTCP {
-					count, interval = 30, time.Second
-				}
+				count, interval := tcpSettings(p)
 				port, _ := strconv.Atoi(t.Port)
 				e := probe.Run(ctx, probe.Config{Host: t.Host, Port: port, Kind: probe.TCP, Family: probe.Family(p.Family), Count: count, Interval: interval, Timeout: 1500 * time.Millisecond}, func(v probe.Sample) {
 					st.TCP = append(st.TCP, TCPPoint{Index: v.Index, At: time.Since(start), RTT: v.RTT, State: string(v.Status), Family: string(v.Family), Address: v.Address, HasRTT: v.RTTValid})
@@ -220,7 +229,13 @@ func Run(parent context.Context, c Config, notify func(string, int)) (Session, e
 					st.State = "Partial"
 				}
 			case "Repeated route":
-				r := network.TracePaced(ctx, network.RouteConfig{Host: t.Host, Family: p.Family, MaxHops: 10, Rounds: 3}, time.Second, func(v network.RouteRound) {
+				route := func(ctx context.Context, c network.RouteConfig, emit func(network.RouteRound)) network.RouteReport {
+					return network.TracePaced(ctx, c, time.Second, emit)
+				}
+				if p.NativeRoute {
+					route = network.NativeTrace
+				}
+				r := route(ctx, network.RouteConfig{Host: t.Host, Family: p.Family, MaxHops: 10, Rounds: 3}, func(v network.RouteRound) {
 					rr := Round{Number: v.Number, At: time.Since(start), State: v.State, Reached: v.Reached}
 					for _, h := range v.Hops {
 						hh := Hop{TTL: h.TTL, Addresses: safeIPs(h.Addresses), Unanswered: h.Unanswered > 0, Unreachable: h.Unreachable}
@@ -242,9 +257,9 @@ func Run(parent context.Context, c Config, notify func(string, int)) (Session, e
 				if p.Stream {
 					mode = protocol.SSE
 				}
-				e := (protocol.Engine{}).Run(ctx, protocol.Config{Mode: mode, Target: t.URL.String(), Proxy: c.Proxy, Username: c.Username, Password: c.Password, Compare: c.Proxy != "", Timeout: 10 * time.Second}, func(r protocol.Report) {
+				e := (protocol.Engine{}).Run(ctx, protocol.Config{Mode: mode, Target: t.URL.String(), Proxy: c.Proxy, Username: c.Username, Password: c.Password, Compare: c.Proxy != "", HTTP3Only: p.HTTP3, Timeout: 10 * time.Second}, func(r protocol.Report) {
 					v := Observation{Route: "Direct", State: r.State, Remote: safePeer(r.Remote), HTTPVersion: r.HTTPVersion, Offset: max(0, r.Started.Sub(start)), Total: r.Total, FirstByte: r.FirstByte, Headers: r.Headers, HasFirstByte: r.HasFirstByte, HasHeaders: r.HasHeaders, HTTPStatus: r.Status, CONNECT: r.ProxyCONNECT, Reads: r.Reads.Count, Bytes: r.Bytes, FirstRead: r.Reads.First, MaxReadGap: r.Reads.MaxGap, ReadTail: r.Reads.Tail}
-					if r.Route != "Direct" {
+					if r.Route != "Direct" && !p.HTTP3 {
 						v.Route = "Proxy"
 					}
 					for _, x := range r.Spans {
@@ -291,7 +306,12 @@ func Run(parent context.Context, c Config, notify func(string, int)) (Session, e
 func (s Session) Text() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "NetScope session %s\n%s · %s · %s · %s\n", s.ID, s.Plan.Origin, s.Plan.Family, s.Started.Format(time.RFC3339), s.State)
-	fmt.Fprintf(&b, "Duration: %s; long TCP=%t; route=%t; SSE=%t; proxy=%s\n", s.Duration.Round(time.Millisecond), s.Plan.LongTCP, s.Plan.Route, s.Plan.Stream, s.Plan.ProxyOrigin)
+	count, interval := tcpSettings(s.Plan)
+	if s.Plan.SkipTCP {
+		count = 0
+		interval = 0
+	}
+	fmt.Fprintf(&b, "Duration: %s; TCP samples=%d interval=%s; route=%t native=%t; SSE=%t; HTTP/3=%t; proxy=%s\n", s.Duration.Round(time.Millisecond), count, interval, s.Plan.Route, s.Plan.NativeRoute, s.Plan.Stream, s.Plan.HTTP3, s.Plan.ProxyOrigin)
 	for _, v := range s.Stages {
 		fmt.Fprintf(&b, "%s: %s +%s / %s\n", v.Kind, v.State, v.Offset.Round(time.Millisecond), v.Duration.Round(time.Millisecond))
 		if v.Peer != "" {
@@ -384,4 +404,23 @@ func safePeer(raw string) string {
 		return ""
 	}
 	return net.JoinHostPort(a.WithZone("").String(), p)
+}
+
+func tcpSettings(p Plan) (int, time.Duration) {
+	count, interval := 10, 300*time.Millisecond
+	if p.LongTCP {
+		count, interval = 30, time.Second
+	}
+	if p.TCPCount != 0 {
+		count = p.TCPCount
+		if count == 30 {
+			interval = time.Second
+		} else {
+			interval = 300 * time.Millisecond
+		}
+	}
+	return count, interval
+}
+func validPlanOptions(p Plan) bool {
+	return (p.TCPCount == 0 || p.TCPCount == 5 || p.TCPCount == 10 || p.TCPCount == 20 || p.TCPCount == 30) && (!p.NativeRoute || p.Route) && (!p.HTTP3 || !p.Stream && p.ProxyOrigin == "" && strings.HasPrefix(p.Origin, "https://"))
 }

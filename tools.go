@@ -26,6 +26,8 @@ type toolState struct {
 	mode, family, count, recordType int
 	dnsExplicitOnly                 bool
 	holdSeconds                     int
+	holdEcho, holdEchoAuthorized    bool
+	holdEchoConfig                  probe.HoldConfig
 	hold                            *probe.HoldReport
 	busy, canceling                 bool
 	job                             int // 3 connectivity; 4 DNS
@@ -196,7 +198,9 @@ func (a *workspace) connectivity(c *ui.Context) {
 	ui.Scroll(c.Key("probe-scroll")).Grow(1).Padding(22).Gap(16).Children(func() {
 		ui.Column(c).Background(t.Surface).Radius(10).Border(1, t.Border).Padding(14).Gap(10).Children(func() {
 			ui.Row(c).Gap(10).Children(func() {
-				ui.Segmented(c.Key("kind"), &s.mode, a.tr("TCP Ping"), a.tr("ICMP Ping"), a.tr("TCP Hold")).Label(a.tr("Probe type")).Disabled(locked)
+				if ui.Segmented(c.Key("kind"), &s.mode, a.tr("TCP Ping"), a.tr("ICMP Ping"), a.tr("TCP Hold")).Label(a.tr("Probe type")).Disabled(locked).Changed() {
+					s.holdEchoAuthorized = false
+				}
 				ui.Spacer(c)
 				if s.mode != 2 {
 					ui.Text(c, a.tr("Direct · 2.5 s deadline")).FontSize(11).TextColor(t.TextMuted)
@@ -211,7 +215,7 @@ func (a *workspace) connectivity(c *ui.Context) {
 					if ui.Button(c, a.tr("Cancel probe")).Disabled(s.canceling).Clicked() {
 						s.stop()
 					}
-				} else if ui.PrimaryButton(c, a.tr("Start probe")).Disabled(locked).Clicked() || submit && !locked {
+				} else if ui.PrimaryButton(c, a.tr("Start probe")).Disabled(locked || !s.canStartProbe()).Clicked() || submit && !locked && s.canStartProbe() {
 					s.startProbe()
 				}
 			})
@@ -238,7 +242,21 @@ func (a *workspace) connectivity(c *ui.Context) {
 				})
 			})
 			if s.mode == 2 {
-				ui.Text(c, a.tr("One authorized TCP connection; no application writes or keepalive. Receive cap 64 KiB. Silence does not prove the path is healthy.")).FontSize(11).TextColor(t.TextMuted)
+				if ui.Checkbox(c.Key("hold-echo"), &s.holdEcho, a.tr("Active binary echo (authorized echo service only)")).Disabled(locked).Changed() {
+					s.holdEchoAuthorized = false
+				}
+				if s.holdEcho {
+					cfg, _ := s.holdConfig()
+					if s.holdEchoAuthorized && s.holdEchoConfig != cfg {
+						s.holdEchoAuthorized = false
+					}
+					if ui.Checkbox(c.Key("hold-echo-authorize"), &s.holdEchoAuthorized, a.tr("I authorize this exact echo endpoint")).Disabled(locked).Changed() {
+						s.holdEchoConfig = cfg
+					}
+					ui.Text(c, a.tr("16 bytes per challenge · at most 60 · 2 s response deadline · no reconnect.")).FontSize(11).TextColor(t.TextMuted)
+				} else {
+					ui.Text(c, a.tr("One authorized TCP connection; no application writes or keepalive. Receive cap 64 KiB. Silence does not prove the path is healthy.")).FontSize(11).TextColor(t.TextMuted)
+				}
 			} else {
 				ui.Text(c, a.tr("One resolved address per family; comparison alternates IPv4 and IPv6. No privilege escalation.")).FontSize(11).TextColor(t.TextMuted)
 			}
@@ -511,7 +529,7 @@ func (a *workspace) dnsView(c *ui.Context) {
 				ui.Spacer(c)
 				ui.Text(c, a.tr("4 s / query")).FontSize(11).TextColor(t.TextMuted)
 			})
-			ui.Text(c, a.tr("System lookup may use hosts files and caches. Enter IP[:port], HTTPS DoH URL or tls://host[:port] for DoT. Encrypted queries verify TLS; no proxy or cleartext fallback. Endpoint hostnames may require system DNS.")).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, a.tr("System lookup may use hosts files and caches. Enter IP[:port], HTTPS DoH URL tls://host[:port] for DoT or quic://host[:port] for DoQ. Encrypted queries verify TLS; no proxy or cleartext fallback. Endpoint hostnames may require system DNS.")).FontSize(11).TextColor(t.TextMuted)
 			if s.busy && s.job == 4 {
 				ui.Text(c, a.tr(map[bool]string{true: "Canceling…", false: "Querying resolvers…"}[s.canceling])).FontSize(12).TextColor(t.Accent)
 			}

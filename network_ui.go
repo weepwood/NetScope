@@ -31,6 +31,7 @@ type networkState struct {
 	routeFamily, routeHops, routeRounds int
 	rounds                              []network.RouteRound
 	routeDetail                         int
+	nativeRoute                         bool
 	route                               *network.RouteReport
 	target, proxy                       string
 	mode, family, size, seconds         int
@@ -79,6 +80,9 @@ func (s *networkState) start(page int) {
 			cfg.MaxHops = 10
 			validate = network.ValidateRouteSeries
 		}
+		if s.nativeRoute {
+			validate = network.ValidateNativeRoute
+		}
 		if e := validate(cfg); e != nil {
 			s.message[0] = e.Error()
 			return
@@ -87,11 +91,15 @@ func (s *networkState) start(page int) {
 		s.rounds = nil
 		s.routeDetail = 0
 		ctx, cancel, ch := s.begin(page)
+		native := s.nativeRoute
 		go func() {
 			defer cancel()
 			trace := network.Trace
 			if cfg.Rounds == 10 {
 				trace = network.TraceSeries
+			}
+			if native {
+				trace = network.NativeTrace
 			}
 			r := trace(ctx, cfg, func(v network.RouteRound) { ch <- networkEvent{round: &v} })
 			ch <- networkEvent{route: &r}
@@ -236,6 +244,7 @@ func (a *workspace) routeView(c *ui.Context) {
 	ui.Scroll(c.Key("route-scroll")).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
 		ui.Column(c).Padding(14).Gap(10).Radius(9).Border(1, t.Border).Background(t.Surface).Children(func() {
 			ui.Text(c, a.tr("ROUTE TARGET")).FontSize(11).Bold().TextColor(t.TextMuted)
+			ui.Checkbox(c.Key("native-route"), &s.nativeRoute, a.tr("Native ICMP route")).Disabled(locked)
 			ui.Row(c).Gap(8).Children(func() {
 				ui.TextInput(c.Key("route-host"), &s.routeHost).Label(a.tr("Route target")).Placeholder(a.tr("Hostname or IP")).Grow(1).MaxLength(253).Disabled(locked)
 				a.networkActions(c, 11, "Trace route")
@@ -255,6 +264,11 @@ func (a *workspace) routeView(c *ui.Context) {
 				})
 			})
 			if s.routeRounds == 3 {
+				s.routeHops = 0
+			}
+			if s.nativeRoute {
+				ui.Text(c, a.tr("Native ICMP: up to 100 hop probes, 120 s overall; no privilege escalation.")).FontSize(11).TextColor(t.TextMuted)
+			} else if s.routeRounds == 3 {
 				s.routeHops = 0
 				ui.Text(c, a.tr("Paced route: 10 rounds × 10 hops, 1 s between rounds, 120 s overall. System traceroute, not native MTR.")).FontSize(11).TextColor(t.TextMuted)
 			} else {

@@ -85,6 +85,9 @@ func Findings(s Session) []Finding {
 			}
 		case "Protocol observation":
 			for _, r := range v.Observations {
+				if s.Plan.HTTP3 && r.State != "Complete" && !r.HasHeaders && r.State != "Canceled" {
+					add("HTTP/3 response headers absent", "No HTTP/3 response headers observed; check UDP reachability, QUIC support and TLS verification independently.")
+				}
 				if r.CONNECT >= 400 {
 					add("Proxy CONNECT rejected", fmt.Sprintf("HTTP %d", r.CONNECT))
 				}

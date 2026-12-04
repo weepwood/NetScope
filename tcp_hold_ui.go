@@ -10,21 +10,30 @@ import (
 	"netscope/internal/probe"
 )
 
-func (s *toolState) startHold() {
+func (s *toolState) holdConfig() (probe.HoldConfig, error) {
 	port, e := strconv.Atoi(strings.TrimSpace(s.port))
 	if e != nil {
-		s.message = "Enter a valid TCP port"
-		return
+		return probe.HoldConfig{}, fmt.Errorf("Enter a valid TCP port")
 	}
 	if s.family > 2 || s.family < 0 || s.holdSeconds < 0 || s.holdSeconds > 2 {
-		s.message = "Invalid hold configuration"
-		return
+		return probe.HoldConfig{}, fmt.Errorf("Invalid hold configuration")
 	}
-	cfg := probe.HoldConfig{Host: s.host, Port: port, Family: []probe.Family{probe.Auto, probe.V4, probe.V6}[s.family], Duration: []time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second}[s.holdSeconds]}
-	if e = cfg.Validate(); e != nil {
+	cfg := probe.HoldConfig{Host: s.host, Port: port, Family: []probe.Family{probe.Auto, probe.V4, probe.V6}[s.family], Duration: []time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second}[s.holdSeconds], Echo: s.holdEcho}
+	return cfg, cfg.Validate()
+}
+func (s *toolState) startHold() {
+	cfg, e := s.holdConfig()
+	if e != nil {
 		s.message = e.Error()
 		return
 	}
+	if cfg.Echo && (!s.holdEchoAuthorized || s.holdEchoConfig != cfg) {
+		s.message = "Authorize the exact echo endpoint first"
+		return
+	}
+	s.holdEchoAuthorized = false
+	s.holdEchoConfig = probe.HoldConfig{}
+
 	s.hold = nil
 	s.samples = nil
 	ctx, cancel, ch := s.begin(3)
@@ -46,6 +55,9 @@ func (a *workspace) holdView(c *ui.Context) {
 		}
 		a.statusText(c, r.State)
 		ui.Text(c, a.tr(r.Outcome)).FontSize(14).Bold()
+		if r.Echo {
+			ui.Textf(c, a.tr("Echo: %d/%d matched · %d bytes sent"), r.EchoSuccess, r.EchoAttempts, r.SentBytes).FontSize(12).TextColor(t.TextMuted)
+		}
 		if r.Address != "" {
 			ui.Text(c, r.Address+" · "+string(r.Family)).FontSize(12).TextColor(t.TextMuted)
 		}
@@ -64,4 +76,12 @@ func (a *workspace) holdView(c *ui.Context) {
 		})
 		ui.Text(c, a.tr("Peer closure can be normal for an application. An observation deadline is not a guarantee of ongoing connectivity.")).FontSize(11).TextColor(t.TextMuted)
 	})
+}
+
+func (s *toolState) canStartProbe() bool {
+	if s.mode != 2 || !s.holdEcho {
+		return true
+	}
+	cfg, e := s.holdConfig()
+	return e == nil && s.holdEchoAuthorized && s.holdEchoConfig == cfg
 }

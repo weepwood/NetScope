@@ -253,7 +253,7 @@ func (l *libraryState) recordTools(s *toolState, err error) {
 		if r.Connected {
 			success = 1
 		}
-		l.save([]journal.Record{{Kind: "TCP Hold", Target: net.JoinHostPort(r.Host, strconv.Itoa(r.Port)), Route: string(r.Family), State: journal.State(r.State), Attempts: attempts, Success: success, Note: fmt.Sprintf("%s; %d received bytes; observed %s", r.Outcome, r.Bytes, r.Observed)}})
+		l.save([]journal.Record{{Kind: "TCP Hold", Target: net.JoinHostPort(r.Host, strconv.Itoa(r.Port)), Route: string(r.Family), State: journal.State(r.State), Attempts: attempts, Success: success, Note: fmt.Sprintf("%s; %d received bytes; observed %s", r.Outcome, r.Bytes, r.Observed) + fmt.Sprintf("; echo=%t %d/%d; sent %d bytes", r.Echo, r.EchoSuccess, r.EchoAttempts, r.SentBytes)}})
 		return
 	}
 	now := time.Now()

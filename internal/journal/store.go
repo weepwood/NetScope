@@ -93,7 +93,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	if e = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); e != nil {
 		return e
 	}
-	if version > 3 {
+	if version > 4 {
 		return fmt.Errorf("database schema %d is newer than supported", version)
 	}
 	if version == 0 {
@@ -123,6 +123,12 @@ PRAGMA user_version=1;
 		}
 	}
 
+	// v4 gates the expanded session evidence vocabulary; table layout is unchanged.
+	if version < 4 {
+		if _, e = tx.ExecContext(ctx, "PRAGMA user_version=4"); e != nil {
+			return e
+		}
+	}
 	return tx.Commit()
 }
 func (s *Store) Retention(ctx context.Context) (int, error) {

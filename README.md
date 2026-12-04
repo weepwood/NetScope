@@ -1,7 +1,7 @@
 # NetScope
 
 本地优先的网络诊断工作台。MyGo v0.11.1 / Go 1.27.3+，首版纯 Native UI。
-当前为开发版本 v0.10.0，不发布、不推送。
+当前为开发版本 v0.11.0，不发布、不推送。
 
 ## 开发
 
@@ -108,3 +108,11 @@ go build -o netscope .
 - 详见 [P9](docs/P9.md) 与 [验收](docs/QA.md)。
 
 P9 补充：DNS Inspector 支持显式 DoH/DoT 与地址集合对照；Connectivity 新增 30/60/120 秒 TCP Hold；Route Trace 新增十轮有节奏的有限系统路由模式。真正原生 MTR 与 HTTP/3 仍待开发。
+
+## P10 网络内核与专业诊断能力补全
+
+- 原生 ICMP IPv4/IPv6 路由，有限顺序探测，不自动提权；保留系统 traceroute。
+- QUIC/HTTP3、DoQ 加密 DNS；正常证书验证，无自动降级；DNS AD 只表示解析器声明。
+- TCP Hold 主动 Echo（仅授权回显端点）；组合诊断支持选择阶段和采样规模。
+- SQLite schema v4 / 逻辑备份 v4；支持旧备份，回退须使用升级前独立数据副本。
+- 详见 [P10](docs/P10.md)。真正持续并发 MTR、独立 DNSSEC 验证、实网多跳和跨平台验收仍待推进。

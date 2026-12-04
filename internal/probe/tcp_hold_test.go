@@ -86,3 +86,28 @@ func TestHoldRejectsUnboundedAndMultiFamily(t *testing.T) {
 		t.Fatal(c)
 	}
 }
+
+func TestActiveEchoMatchesAndRejectsMismatch(t *testing.T) {
+	cfg := holdFixture(t, func(c net.Conn) { io.Copy(c, c) })
+	cfg.Echo = true
+	cfg.Duration = 200 * time.Millisecond
+	r := HoldTCP(context.Background(), cfg)
+	if r.State != "OK" || r.EchoAttempts != 1 || r.EchoSuccess != 1 || r.SentBytes != 16 || r.Bytes != 16 {
+		t.Fatal(r)
+	}
+	cfg = holdFixture(t, func(c net.Conn) { var b [16]byte; io.ReadFull(c, b[:]); b[0] ^= 1; c.Write(b[:]) })
+	cfg.Echo = true
+	r = HoldTCP(context.Background(), cfg)
+	if r.State != "Failed" || r.EchoSuccess != 0 || r.Outcome != "TCP echo response mismatch" {
+		t.Fatal(r)
+	}
+}
+func TestActiveEchoTimeout(t *testing.T) {
+	cfg := holdFixture(t, func(c net.Conn) { io.Copy(io.Discard, c) })
+	cfg.Echo = true
+	cfg.Duration = 200 * time.Millisecond
+	r := HoldTCP(context.Background(), cfg)
+	if r.State != "Timeout" || r.EchoSuccess != 0 || r.Outcome != "TCP echo response timed out" {
+		t.Fatal(r)
+	}
+}

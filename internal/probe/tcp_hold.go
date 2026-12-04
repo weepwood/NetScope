@@ -16,6 +16,7 @@ type HoldConfig struct {
 	Port     int
 	Family   Family
 	Duration time.Duration
+	Echo     bool
 }
 type HoldReport struct {
 	Host, Address, State, Outcome string
@@ -24,6 +25,9 @@ type HoldReport struct {
 	Attempted, Connected          bool
 	Connect, Observed, Total      time.Duration
 	Bytes                         int64
+	Echo                          bool
+	SentBytes                     int64
+	EchoAttempts, EchoSuccess     int
 }
 
 func (c HoldConfig) Validate() error {
@@ -46,7 +50,7 @@ func (c HoldConfig) Validate() error {
 // disables keepalive. Silence is not proof the path remains usable.
 func HoldTCP(parent context.Context, c HoldConfig) (r HoldReport) {
 	start := time.Now()
-	r = HoldReport{Host: c.Host, Port: c.Port, Family: c.Family, State: "Unavailable"}
+	r = HoldReport{Host: c.Host, Port: c.Port, Family: c.Family, State: "Unavailable", Echo: c.Echo}
 	defer func() { r.Total = time.Since(start) }()
 	if e := c.Validate(); e != nil {
 		r.Outcome = e.Error()
@@ -110,6 +114,10 @@ func HoldTCP(parent context.Context, c HoldConfig) (r HoldReport) {
 	stopClose := context.AfterFunc(parent, func() { conn.Close() })
 	defer stopClose()
 	deadline := observed.Add(c.Duration)
+	if c.Echo {
+		observeEcho(parent, conn, deadline, &r, classifyParent)
+		return
+	}
 	if e = conn.SetReadDeadline(deadline); e != nil {
 		r.State = "Failed"
 		r.Outcome = "Cannot set read deadline"

@@ -62,7 +62,7 @@ func validateTaskTarget(t Task) error {
 	return nil
 }
 func (b Snapshot) validate() error {
-	if (b.Schema < 1 || b.Schema > 3) || !validRetention(b.Retention) || len(b.Tasks) > MaxTasks || len(b.Records) > MaxRecords || b.Created.IsZero() {
+	if (b.Schema < 1 || b.Schema > 4) || !validRetention(b.Retention) || len(b.Tasks) > MaxTasks || len(b.Records) > MaxRecords || b.Created.IsZero() {
 		return errors.New("unsupported or invalid backup")
 	}
 	if e := b.Preferences.Validate(); e != nil {
@@ -110,6 +110,9 @@ func (b Snapshot) validate() error {
 	}
 	sessionIDs := map[string]bool{}
 	for _, v := range b.Sessions {
+		if b.Schema < 4 && (v.Plan.SkipTCP || v.Plan.NativeRoute || v.Plan.HTTP3 || v.Plan.TCPCount != 0) {
+			return errors.New("extended session requires backup schema 4")
+		}
 		if _, e := encodeSession(v); e != nil {
 			return e
 		}
@@ -124,7 +127,7 @@ func (b Snapshot) validate() error {
 func (s *Store) snapshot(ctx context.Context) (Snapshot, error) {
 	// The application owns an instance lock. A read transaction ensures the
 	// snapshot is internally consistent even if another database client writes.
-	b := Snapshot{Schema: 3, Created: time.Now(), Preferences: DefaultPreferences()}
+	b := Snapshot{Schema: 4, Created: time.Now(), Preferences: DefaultPreferences()}
 	tx, e := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if e != nil {
 		return b, e
@@ -496,7 +499,7 @@ func decodeSnapshot(d *json.Decoder, b *Snapshot) error {
 		}
 	}
 	t, e = d.Token()
-	if e != nil || t != json.Delim('}') || b.Schema < 1 || b.Schema > 3 || len(seen) != b.Schema+5 || !seen["Schema"] || !seen["Created"] || !seen["Retention"] || !seen["Preferences"] || !seen["Tasks"] || !seen["Records"] || seen["Presets"] != (b.Schema >= 2) || seen["Sessions"] != (b.Schema >= 3) {
+	if e != nil || t != json.Delim('}') || b.Schema < 1 || b.Schema > 4 || len(seen) != min(b.Schema, 3)+5 || !seen["Schema"] || !seen["Created"] || !seen["Retention"] || !seen["Preferences"] || !seen["Tasks"] || !seen["Records"] || seen["Presets"] != (b.Schema >= 2) || seen["Sessions"] != (b.Schema >= 3) {
 		return errors.New("missing or invalid backup fields")
 	}
 	return nil

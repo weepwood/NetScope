@@ -25,6 +25,8 @@ type sessionState struct {
 	target, proxy, user, password      string
 	family                             int
 	longTCP, route, stream, authorized bool
+	skipTCP, nativeRoute, http3        bool
+	tcpCount                           int
 	confirmed                          session.Config
 	busy, canceling                    bool
 	cancel                             context.CancelFunc
@@ -42,7 +44,7 @@ type sessionState struct {
 }
 
 func (s *sessionState) config() session.Config {
-	return session.Config{Target: strings.TrimSpace(s.target), Family: []string{"Auto", "IPv4", "IPv6"}[selectedIndex(s.family, 3)], Proxy: strings.TrimSpace(s.proxy), Username: s.user, Password: s.password, LongTCP: s.longTCP, Route: s.route, Stream: s.stream}
+	return session.Config{Target: strings.TrimSpace(s.target), Family: []string{"Auto", "IPv4", "IPv6"}[selectedIndex(s.family, 3)], Proxy: strings.TrimSpace(s.proxy), Username: s.user, Password: s.password, LongTCP: s.longTCP, Route: s.route, Stream: s.stream, SkipTCP: s.skipTCP, NativeRoute: s.route && s.nativeRoute, HTTP3: s.http3, TCPCount: []int{0, 5, 20, 30}[selectedIndex(s.tcpCount, 4)]}
 }
 func (s *sessionState) revoke() {
 	s.authorized = false
@@ -185,23 +187,35 @@ func (a *workspace) sessionView(c *ui.Context) {
 			ui.Row(c).Gap(8).Wrap().Children(func() {
 				ui.Text(c, a.tr("Address family")).FontSize(11)
 				ui.Segmented(c.Key("session-family"), &s.family, a.tr("Auto"), "IPv4", "IPv6").Label(a.tr("Address family")).Disabled(locked)
-				ui.Checkbox(c.Key("session-long"), &s.longTCP, a.tr("30 TCP samples")).Disabled(locked)
-				if !s.longTCP {
+				ui.Checkbox(c.Key("session-skip-tcp"), &s.skipTCP, a.tr("Skip TCP samples")).Disabled(locked)
+				if !s.skipTCP {
+					ui.Segmented(c.Key("session-tcp-count"), &s.tcpCount, a.tr("Default"), "5", "20", "30").Label(a.tr("TCP samples")).Disabled(locked)
+				}
+				if !s.longTCP && s.tcpCount == 0 && !s.skipTCP {
 					ui.Text(c, a.tr("Default: 10 samples")).FontSize(11).TextColor(t.TextMuted)
 				}
 			})
 			ui.Row(c).Gap(8).Wrap().Children(func() {
 				ui.Checkbox(c.Key("session-route"), &s.route, a.tr("Repeated route (3 rounds)")).Disabled(locked)
-				ui.Checkbox(c.Key("session-stream"), &s.stream, a.tr("SSE observation")).Disabled(locked)
+				if s.route {
+					ui.Checkbox(c.Key("session-native"), &s.nativeRoute, a.tr("Native ICMP route")).Disabled(locked)
+				}
+				ui.Checkbox(c.Key("session-stream"), &s.stream, a.tr("SSE observation")).Disabled(locked || s.http3)
+				if ui.Checkbox(c.Key("session-http3"), &s.http3, a.tr("HTTP/3 only (QUIC)")).Disabled(locked).Changed() && s.http3 {
+					s.stream = false
+					s.proxy = ""
+					s.user = ""
+					s.password = ""
+				}
 			})
-			ui.TextInput(c.Key("session-proxy"), &s.proxy).Label(a.tr("Optional proxy")).Placeholder("http://localhost:8080").MaxLength(512).Disabled(locked)
+			ui.TextInput(c.Key("session-proxy"), &s.proxy).Label(a.tr("Optional proxy")).Placeholder("http://localhost:8080").MaxLength(512).Disabled(locked || s.http3)
 			if s.proxy != "" {
 				ui.Row(c).Gap(8).Children(func() {
 					ui.TextInput(c.Key("session-user"), &s.user).Label(a.tr("Username")).Placeholder(a.tr("Username")).Grow(1).MaxLength(255).Disabled(locked)
 					ui.TextInput(c.Key("session-password"), &s.password).Label(a.tr("Password")).Placeholder(a.tr("Password")).Password().Grow(1).MaxLength(255).Disabled(locked)
 				})
 			}
-			ui.Text(c, a.tr("Sequential: connection → TCP → optional route → optional HTTP/SSE. Up to 180 s; protocol uses system address selection.")).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, a.tr("Sequential: connection → optional TCP → optional route → optional HTTP/SSE/HTTP3. Up to 180 s; protocol uses system address selection.")).FontSize(11).TextColor(t.TextMuted)
 			ui.Text(c, a.tr("Only authorized targets. No redirect, upload, query or payload retention. Routes: 10 hops × 3; protocol: 1 MiB per route.")).FontSize(11).TextColor(t.TextMuted)
 			ui.Row(c).Gap(8).Wrap().Children(func() {
 				if !locked {
@@ -363,6 +377,12 @@ func (a *workspace) sessionReport(c *ui.Context, r session.Session) {
 		})
 		ui.Text(c, r.Plan.Origin+" · "+r.Plan.Family+" · "+ms(r.Duration)).FontSize(12).Bold()
 		ui.Text(c, r.ID+" · "+r.Started.Local().Format("2006-01-02 15:04:05")).FontSize(10).TextColor(t.TextMuted)
+		if r.Plan.NativeRoute {
+			ui.Text(c, a.tr("Native ICMP route")).FontSize(11).TextColor(t.TextMuted)
+		}
+		if r.Plan.HTTP3 {
+			ui.Text(c, a.tr("HTTP/3 only (QUIC)")).FontSize(11).TextColor(t.TextMuted)
+		}
 		if r.Plan.ProxyOrigin != "" {
 			ui.Text(c, r.Plan.ProxyOrigin).FontSize(11).TextColor(t.TextMuted)
 		}
