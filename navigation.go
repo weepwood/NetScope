@@ -13,6 +13,16 @@ func (a *workspace) navigate(page int) {
 	a.library.confirmDelete = 0
 	a.network.authorized = false
 	a.analysis.remove = 0
+	a.sessions.revoke()
+	a.sessions.remove = ""
+	a.sessions.clear = false
+	if page == sessionPage {
+		a.sessions.loaded = false
+	}
+	if a.page == sessionPage {
+		a.sessions.saved = nil
+		a.sessions.loaded = false
+	}
 	if a.page == analysisPage {
 		a.analysis.records = nil
 		a.analysis.recent = nil

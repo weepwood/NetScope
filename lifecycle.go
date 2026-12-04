@@ -16,6 +16,7 @@ func (a *workspace) service(now time.Time) bool {
 	a.tools.collect()
 	a.advanced.collect()
 	a.collectNetwork()
+	a.collectSession()
 	l := &a.library
 	if l.store != nil && !a.storageBusy() {
 		if l.scheduler.EnabledCount() > 0 || l.scheduler.Active() != 0 {
@@ -30,6 +31,7 @@ func (a *workspace) service(now time.Time) bool {
 			l.fail(e)
 			l.nextPrune = now.Add(time.Hour)
 			a.analysis.loaded = false
+			a.sessions.loaded = false
 			l.dirty = true
 			changed = true
 		}
@@ -70,6 +72,7 @@ func (a *workspace) shutdown() {
 		a.storage.cancel()
 	}
 	a.network.stop()
+	a.sessions.stop()
 	a.tools.stop()
 	a.advanced.stop()
 	if a.cancel != nil {

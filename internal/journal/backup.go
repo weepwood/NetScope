@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"netscope/internal/session"
 	"os"
 	"path/filepath"
 	"sort"
@@ -27,6 +28,7 @@ type Snapshot struct {
 	Tasks       []Task
 	Records     []Record
 	Presets     []TargetPreset
+	Sessions    []session.Session
 }
 
 func validateTask(t Task) error {
@@ -60,7 +62,7 @@ func validateTaskTarget(t Task) error {
 	return nil
 }
 func (b Snapshot) validate() error {
-	if (b.Schema != 1 && b.Schema != 2) || !validRetention(b.Retention) || len(b.Tasks) > MaxTasks || len(b.Records) > MaxRecords || b.Created.IsZero() {
+	if (b.Schema < 1 || b.Schema > 3) || !validRetention(b.Retention) || len(b.Tasks) > MaxTasks || len(b.Records) > MaxRecords || b.Created.IsZero() {
 		return errors.New("unsupported or invalid backup")
 	}
 	if e := b.Preferences.Validate(); e != nil {
@@ -103,12 +105,26 @@ func (b Snapshot) validate() error {
 		keys[key] = true
 	}
 
+	if len(b.Sessions) > session.MaxSessions || b.Schema < 3 && len(b.Sessions) > 0 {
+		return errors.New("invalid session list")
+	}
+	sessionIDs := map[string]bool{}
+	for _, v := range b.Sessions {
+		if _, e := encodeSession(v); e != nil {
+			return e
+		}
+		if sessionIDs[v.ID] {
+			return errors.New("duplicate session ID")
+		}
+		sessionIDs[v.ID] = true
+	}
+
 	return nil
 }
 func (s *Store) snapshot(ctx context.Context) (Snapshot, error) {
 	// The application owns an instance lock. A read transaction ensures the
 	// snapshot is internally consistent even if another database client writes.
-	b := Snapshot{Schema: 2, Created: time.Now(), Preferences: DefaultPreferences()}
+	b := Snapshot{Schema: 3, Created: time.Now(), Preferences: DefaultPreferences()}
 	tx, e := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if e != nil {
 		return b, e
@@ -185,6 +201,10 @@ func (s *Store) snapshot(ctx context.Context) (Snapshot, error) {
 		return b, e
 	}
 	b.Presets, e = readPresets(ctx, tx)
+	if e != nil {
+		return b, e
+	}
+	b.Sessions, e = readSessions(ctx, tx)
 	if e != nil {
 		return b, e
 	}
@@ -339,7 +359,7 @@ func (s *Store) Restore(ctx context.Context, name string) (string, error) {
 		return safety, e
 	}
 	// A v1 backup predates presets: retain current explicitly saved targets.
-	if b.Schema == 2 {
+	if b.Schema >= 2 {
 		if _, e = tx.ExecContext(ctx, "DELETE FROM target_presets"); e != nil {
 			return safety, e
 		}
@@ -348,6 +368,21 @@ func (s *Store) Restore(ctx context.Context, name string) (string, error) {
 				return safety, e
 			}
 		}
+	}
+
+	// Older backups predate sessions; preserve existing independently saved evidence.
+	if b.Schema >= 3 {
+		if _, e = tx.ExecContext(ctx, "DELETE FROM sessions"); e != nil {
+			return safety, e
+		}
+		for _, v := range b.Sessions {
+			if e = insertSession(ctx, tx, v); e != nil {
+				return safety, e
+			}
+		}
+	}
+	if e = pruneSessions(ctx, tx, time.Now()); e != nil {
+		return safety, e
 	}
 
 	return safety, tx.Commit()
@@ -451,6 +486,8 @@ func decodeSnapshot(d *json.Decoder, b *Snapshot) error {
 			b.Records, e = decodeArray[Record](d, MaxRecords)
 		case "Presets":
 			b.Presets, e = decodeArray[TargetPreset](d, MaxTargets)
+		case "Sessions":
+			b.Sessions, e = decodeArray[session.Session](d, session.MaxSessions)
 		default:
 			return errors.New("unknown backup field")
 		}
@@ -459,7 +496,7 @@ func decodeSnapshot(d *json.Decoder, b *Snapshot) error {
 		}
 	}
 	t, e = d.Token()
-	if e != nil || t != json.Delim('}') || (b.Schema == 1 && (len(seen) != 6 || seen["Presets"]) || b.Schema == 2 && (len(seen) != 7 || !seen["Presets"]) || b.Schema != 1 && b.Schema != 2) {
+	if e != nil || t != json.Delim('}') || b.Schema < 1 || b.Schema > 3 || len(seen) != b.Schema+5 || !seen["Schema"] || !seen["Created"] || !seen["Retention"] || !seen["Preferences"] || !seen["Tasks"] || !seen["Records"] || seen["Presets"] != (b.Schema >= 2) || seen["Sessions"] != (b.Schema >= 3) {
 		return errors.New("missing or invalid backup fields")
 	}
 	return nil

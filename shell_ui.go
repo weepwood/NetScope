@@ -50,7 +50,7 @@ func (a *workspace) sidebar(c *ui.Context) {
 			ui.Box(c).Size(6, 6).Radius(3).Background(t.Success)
 			ui.Text(c, a.tr("LOCAL ONLY")).FontSize(10).Bold().TextColor(t.TextMuted)
 			ui.Spacer(c)
-			ui.Text(c, "v0.9.0").FontSize(10).TextColor(t.TextMuted)
+			ui.Text(c, "v0.10.0").FontSize(10).TextColor(t.TextMuted)
 		})
 	})
 }
@@ -86,6 +86,8 @@ func (a *workspace) activity() activityView {
 			page = 1
 		}
 		return activityView{label: "Storage operation running", page: page}
+	case a.sessions.busy:
+		return activityView{"Session running", "Cancel session", sessionPage, a.sessions.canceling, a.sessions.stop}
 	case a.network.busy:
 		return activityView{"Network test running", "Cancel network test", a.network.page, a.network.canceling, a.network.stop}
 	case a.monitorBusy():

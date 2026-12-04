@@ -229,10 +229,19 @@ func resolveRoute(ctx context.Context, host, family string) (string, string, err
 	}
 	return "", "", errors.New("no usable address for selected family")
 }
-func Trace(parent context.Context, c RouteConfig, emit func(RouteRound)) (r RouteReport) {
+func Trace(parent context.Context, c RouteConfig, emit func(RouteRound)) RouteReport {
+	return TracePaced(parent, c, 0, emit)
+}
+
+// TracePaced retains a single resolved destination and bounds the entire run.
+func TracePaced(parent context.Context, c RouteConfig, interval time.Duration, emit func(RouteRound)) (r RouteReport) {
 	start := time.Now()
 	defer func() { r.Duration = time.Since(start) }()
 	r = RouteReport{Target: strings.TrimSpace(c.Host), Family: c.Family, State: "Unavailable"}
+	if interval < 0 || interval > 5*time.Second {
+		r.Detail = "invalid route interval"
+		return
+	}
 	if e := ValidateRoute(c); e != nil {
 		r.Detail = e.Error()
 		return
@@ -289,6 +298,17 @@ func Trace(parent context.Context, c RouteConfig, emit func(RouteRound)) (r Rout
 			r.Detail = "System traceroute unavailable or permission denied"
 			return
 		}
+		if i < c.Rounds && interval > 0 {
+			timer := time.NewTimer(interval)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				r.State = stopState(ctx)
+				return
+			case <-timer.C:
+			}
+		}
+
 	}
 	reached := 0
 	for _, round := range r.Rounds {

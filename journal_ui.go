@@ -51,7 +51,7 @@ func dbContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), 2*time.Second)
 }
 func (a *workspace) manualBusy() bool {
-	return a.running || a.tools.busy || a.advanced.busy || a.network.busy || a.storageBusy()
+	return a.sessions.busy || a.running || a.tools.busy || a.advanced.busy || a.network.busy || a.storageBusy()
 }
 func (a *workspace) monitorBusy() bool { return a.library.scheduler.Active() != 0 }
 func (a *workspace) anyBusy() bool     { return a.manualBusy() || a.monitorBusy() }
@@ -798,7 +798,7 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 					}
 				})
 			} else {
-				ui.Text(c, a.tr("Delete all saved observations? Monitor definitions and exported files remain.")).FontSize(12).Bold()
+				ui.Text(c, a.tr("Delete saved tool observations? Sessions, monitors and exported files remain.")).FontSize(12).Bold()
 				ui.Row(c).Gap(8).Children(func() {
 					if ui.Button(c, a.tr("Cancel clear")).Clicked() {
 						l.confirmClear = false

@@ -31,6 +31,7 @@ type workspace struct {
 	storage         storageJob
 	commands        commandState
 	analysis        analysisState
+	sessions        sessionState
 }
 
 func (a *workspace) start() {
@@ -114,6 +115,8 @@ func (a *workspace) view(c *ui.Context) {
 				a.settingsView(c)
 			case analysisPage:
 				a.analysisView(c)
+			case sessionPage:
+				a.sessionView(c)
 			case 3:
 				a.connectivity(c)
 			case 4:
@@ -122,7 +125,7 @@ func (a *workspace) view(c *ui.Context) {
 				a.advancedView(c, a.page)
 			case 2:
 				ui.Scroll(c).Grow(1).Padding(24).Gap(16).Children(func() {
-					ui.Text(c, a.tr("NetScope 0.9.0 · MyGo Native UI")).FontSize(18).Bold()
+					ui.Text(c, a.tr("NetScope 0.10.0 · MyGo Native UI")).FontSize(18).Bold()
 					ui.Text(c, a.tr("DNS, TCP, TLS and HTTP/1.1 are measured on a direct connection. TLS certificates are verified. No redirect or response body is fetched; any valid HTTP status proves a response, not application health."))
 					ui.Text(c, a.tr("Explicit HTTP/HTTPS/SOCKS5 proxies are supported in protocol inspectors; no system settings changes or telemetry. Local SQLite history and opt-in in-app monitoring are available. A connection diagnostic has a 15-second deadline; repeated probes have per-attempt deadlines. ICMP uses system ping on macOS/Linux."))
 					ui.Text(c, a.tr("Use only endpoints you are authorized to test. Avoid URLs containing sensitive path or query values."))

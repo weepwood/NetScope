@@ -93,7 +93,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	if e = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); e != nil {
 		return e
 	}
-	if version > 2 {
+	if version > 3 {
 		return fmt.Errorf("database schema %d is newer than supported", version)
 	}
 	if version == 0 {
@@ -113,6 +113,12 @@ PRAGMA user_version=1;
 	}
 	if version < 2 {
 		if _, e = tx.ExecContext(ctx, `CREATE TABLE target_presets(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,origin TEXT NOT NULL,family INTEGER NOT NULL CHECK(family BETWEEN 0 AND 2),deadline INTEGER NOT NULL CHECK(deadline BETWEEN 0 AND 2),UNIQUE(origin,family,deadline)); PRAGMA user_version=2;`); e != nil {
+			return e
+		}
+	}
+
+	if version < 3 {
+		if _, e = tx.ExecContext(ctx, `CREATE TABLE sessions(id TEXT PRIMARY KEY,at_ms INTEGER NOT NULL,evidence TEXT NOT NULL); CREATE INDEX sessions_at ON sessions(at_ms DESC,id DESC); PRAGMA user_version=3;`); e != nil {
 			return e
 		}
 	}
@@ -139,8 +145,10 @@ func prune(ctx context.Context, tx *sql.Tx, now time.Time) error {
 	if _, e := tx.ExecContext(ctx, "DELETE FROM records WHERE at_ms < ?", now.AddDate(0, 0, -n).UnixMilli()); e != nil {
 		return e
 	}
-	_, e := tx.ExecContext(ctx, "DELETE FROM records WHERE id < (SELECT id FROM records ORDER BY id DESC LIMIT 1 OFFSET ?)", MaxRecords-1)
-	return e
+	if _, e := tx.ExecContext(ctx, "DELETE FROM records WHERE id < (SELECT id FROM records ORDER BY id DESC LIMIT 1 OFFSET ?)", MaxRecords-1); e != nil {
+		return e
+	}
+	return pruneSessions(ctx, tx, now)
 }
 func (s *Store) Prune(ctx context.Context, now time.Time) error {
 	tx, e := s.db.BeginTx(ctx, nil)

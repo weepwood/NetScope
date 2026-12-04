@@ -22,12 +22,13 @@ var pages = []pageSpec{
 	{"IP Inspector", "IP Inspector", "Inspect local interfaces and explicit IP information providers.", 4},
 	{"Settings", "Settings", "Appearance, defaults, privacy and recovery.", 10},
 	{"Analysis", "Evidence workspace", "Saved targets, related observations and explicit comparisons.", 3},
+	{"Sessions", "Diagnostic sessions", "Run bounded diagnostics and inspect correlated evidence.", 0},
 }
 var navigation = []struct {
 	title string
 	pages []int
 }{
-	{"WORKSPACE", []int{0, 3, 4, 15}},
+	{"WORKSPACE", []int{0, 16, 3, 4, 15}},
 	{"PROTOCOLS", []int{5, 6, 7, 8, 9}},
 	{"NETWORK", []int{11, 12, 13}},
 	{"LIBRARY", []int{10, 1, 14, 2}},

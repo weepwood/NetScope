@@ -138,7 +138,7 @@ func (a *workspace) settingsView(c *ui.Context) {
 				ui.Text(c, a.tr("Local database unavailable")).FontSize(12).TextColor(t.TextMuted)
 				return
 			}
-			ui.Text(c, a.tr("Logical JSON backups contain local history, monitor definitions, presets and preferences. They are not encrypted.")).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, a.tr("Logical JSON backups contain history, sessions, monitors, presets and preferences. They are not encrypted.")).FontSize(11).TextColor(t.TextMuted)
 			path := filepath.Join(a.library.store.Dir, "backups")
 			ui.Text(c, path).FontSize(11).TextColor(t.TextMuted).SingleLine().Tooltip(path)
 			ui.Row(c).Gap(8).Wrap().Children(func() {
@@ -162,7 +162,7 @@ func (a *workspace) settingsView(c *ui.Context) {
 						s.confirmName = s.selected
 					}
 				} else {
-					ui.Text(c, a.tr("Restore replaces records, monitors and settings; v2 also replaces presets. A safety backup is created first.")).FontSize(12).Bold()
+					ui.Text(c, a.tr("Restore replaces records, monitors and settings; v2+ replaces presets, v3 replaces sessions. A safety backup is created first.")).FontSize(12).Bold()
 					ui.Text(c, s.confirmName).FontSize(10).TextColor(t.TextMuted).SingleLine()
 					ui.Row(c).Gap(8).Children(func() {
 						if ui.Button(c, a.tr("Cancel")).Clicked() {
@@ -213,6 +213,7 @@ func (a *workspace) finishRestore(safety string) {
 	a.applyPreferences()
 	a.history = nil
 	a.analysis = analysisState{}
+	a.sessions = sessionState{}
 	a.report = nil
 	a.tools.samples = nil
 	a.tools.records = nil

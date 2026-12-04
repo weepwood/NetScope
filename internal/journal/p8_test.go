@@ -53,7 +53,7 @@ func TestPresetSchemaMigrationAndPersistence(t *testing.T) {
 	if _, e = s.Insert(ctx, []Record{sample("DNS", "fixture.test", "OK")}); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = s.db.Exec("DROP TABLE target_presets; PRAGMA user_version=1"); e != nil {
+	if _, e = s.db.Exec("DROP TABLE sessions; DROP TABLE target_presets; PRAGMA user_version=1"); e != nil {
 		t.Fatal(e)
 	}
 	if e = s.Close(); e != nil {
@@ -91,7 +91,7 @@ func TestPresetBackupV2AndLegacyV1(t *testing.T) {
 		t.Fatal(e)
 	}
 	b, e := s.loadBackup(filepath.Base(p))
-	if e != nil || b.Schema != 2 || len(b.Presets) != 1 {
+	if e != nil || b.Schema != 3 || len(b.Presets) != 1 {
 		t.Fatal(b, e)
 	}
 	if e = s.DeletePreset(ctx, id); e != nil {
@@ -117,6 +117,8 @@ func TestPresetBackupV2AndLegacyV1(t *testing.T) {
 		t.Fatal(e)
 	}
 	delete(fields, "Presets")
+	delete(fields, "Sessions")
+	fields["Schema"] = json.RawMessage("2")
 	invalid, _ := json.Marshal(fields)
 	if e = os.WriteFile(filepath.Join(s.Dir, "backups", "netscope-v2-missing.json"), invalid, 0600); e != nil {
 		t.Fatal(e)
