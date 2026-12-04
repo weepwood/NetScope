@@ -93,7 +93,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	if e = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); e != nil {
 		return e
 	}
-	if version > 1 {
+	if version > 2 {
 		return fmt.Errorf("database schema %d is newer than supported", version)
 	}
 	if version == 0 {
@@ -111,6 +111,12 @@ PRAGMA user_version=1;
 			return e
 		}
 	}
+	if version < 2 {
+		if _, e = tx.ExecContext(ctx, `CREATE TABLE target_presets(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,origin TEXT NOT NULL,family INTEGER NOT NULL CHECK(family BETWEEN 0 AND 2),deadline INTEGER NOT NULL CHECK(deadline BETWEEN 0 AND 2),UNIQUE(origin,family,deadline)); PRAGMA user_version=2;`); e != nil {
+			return e
+		}
+	}
+
 	return tx.Commit()
 }
 func (s *Store) Retention(ctx context.Context) (int, error) {

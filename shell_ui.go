@@ -50,7 +50,7 @@ func (a *workspace) sidebar(c *ui.Context) {
 			ui.Box(c).Size(6, 6).Radius(3).Background(t.Success)
 			ui.Text(c, a.tr("LOCAL ONLY")).FontSize(10).Bold().TextColor(t.TextMuted)
 			ui.Spacer(c)
-			ui.Text(c, "v0.8.0").FontSize(10).TextColor(t.TextMuted)
+			ui.Text(c, "v0.9.0").FontSize(10).TextColor(t.TextMuted)
 		})
 	})
 }

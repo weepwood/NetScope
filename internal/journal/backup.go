@@ -26,6 +26,7 @@ type Snapshot struct {
 	Preferences Preferences
 	Tasks       []Task
 	Records     []Record
+	Presets     []TargetPreset
 }
 
 func validateTask(t Task) error {
@@ -59,7 +60,7 @@ func validateTaskTarget(t Task) error {
 	return nil
 }
 func (b Snapshot) validate() error {
-	if b.Schema != 1 || !validRetention(b.Retention) || len(b.Tasks) > MaxTasks || len(b.Records) > MaxRecords || b.Created.IsZero() {
+	if (b.Schema != 1 && b.Schema != 2) || !validRetention(b.Retention) || len(b.Tasks) > MaxTasks || len(b.Records) > MaxRecords || b.Created.IsZero() {
 		return errors.New("unsupported or invalid backup")
 	}
 	if e := b.Preferences.Validate(); e != nil {
@@ -85,12 +86,29 @@ func (b Snapshot) validate() error {
 		}
 		records[r.ID] = true
 	}
+	if len(b.Presets) > MaxTargets || b.Schema == 1 && len(b.Presets) > 0 {
+		return errors.New("invalid preset list")
+	}
+	ids := map[int64]bool{}
+	keys := map[string]bool{}
+	for _, p := range b.Presets {
+		if e := validatePreset(p); e != nil {
+			return e
+		}
+		key := fmt.Sprintf("%s|%d|%d", p.Origin, p.Family, p.Deadline)
+		if ids[p.ID] || keys[key] {
+			return errors.New("duplicate target preset")
+		}
+		ids[p.ID] = true
+		keys[key] = true
+	}
+
 	return nil
 }
 func (s *Store) snapshot(ctx context.Context) (Snapshot, error) {
 	// The application owns an instance lock. A read transaction ensures the
 	// snapshot is internally consistent even if another database client writes.
-	b := Snapshot{Schema: 1, Created: time.Now(), Preferences: DefaultPreferences()}
+	b := Snapshot{Schema: 2, Created: time.Now(), Preferences: DefaultPreferences()}
 	tx, e := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if e != nil {
 		return b, e
@@ -163,6 +181,10 @@ func (s *Store) snapshot(ctx context.Context) (Snapshot, error) {
 	}
 	e = rows.Err()
 	rows.Close()
+	if e != nil {
+		return b, e
+	}
+	b.Presets, e = readPresets(ctx, tx)
 	if e != nil {
 		return b, e
 	}
@@ -316,6 +338,18 @@ func (s *Store) Restore(ctx context.Context, name string) (string, error) {
 	if _, e = tx.ExecContext(ctx, "UPDATE sqlite_sequence SET seq=max(seq,?) WHERE name='tasks'", maxTaskID); e != nil {
 		return safety, e
 	}
+	// A v1 backup predates presets: retain current explicitly saved targets.
+	if b.Schema == 2 {
+		if _, e = tx.ExecContext(ctx, "DELETE FROM target_presets"); e != nil {
+			return safety, e
+		}
+		for _, p := range b.Presets {
+			if _, e = tx.ExecContext(ctx, "INSERT INTO target_presets(id,name,origin,family,deadline) VALUES(?,?,?,?,?)", p.ID, p.Name, p.Origin, p.Family, p.Deadline); e != nil {
+				return safety, e
+			}
+		}
+	}
+
 	return safety, tx.Commit()
 }
 
@@ -415,6 +449,8 @@ func decodeSnapshot(d *json.Decoder, b *Snapshot) error {
 			b.Tasks, e = decodeArray[Task](d, MaxTasks)
 		case "Records":
 			b.Records, e = decodeArray[Record](d, MaxRecords)
+		case "Presets":
+			b.Presets, e = decodeArray[TargetPreset](d, MaxTargets)
 		default:
 			return errors.New("unknown backup field")
 		}
@@ -423,7 +459,7 @@ func decodeSnapshot(d *json.Decoder, b *Snapshot) error {
 		}
 	}
 	t, e = d.Token()
-	if e != nil || t != json.Delim('}') || len(seen) != 6 {
+	if e != nil || t != json.Delim('}') || (b.Schema == 1 && (len(seen) != 6 || seen["Presets"]) || b.Schema == 2 && (len(seen) != 7 || !seen["Presets"]) || b.Schema != 1 && b.Schema != 2) {
 		return errors.New("missing or invalid backup fields")
 	}
 	return nil

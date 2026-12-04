@@ -84,8 +84,9 @@ func runSSE(ctx context.Context, resp *http.Response, r *Report, t *recorder, ob
 	t.begin("stream", "SSE observation", "20 events / 1 MiB")
 	start := time.Now()
 	defer func() { r.HasBody = true; r.BodyTime = time.Since(start); t.end("stream", r.State, r.Limit) }()
-	source := &countingReader{r: io.LimitReader(resp.Body, maxBody+1)}
-	defer func() { r.Bytes = source.n }()
+	reader := &timingReader{r: io.LimitReader(resp.Body, maxBody+1), start: t.start}
+	source := &countingReader{r: reader}
+	defer func() { r.Bytes = source.n; r.Reads = reader.finish() }()
 	scanner := bufio.NewScanner(source)
 	scanner.Buffer(make([]byte, 4096), 32<<10)
 	scanner.Split(newSSESplit())
@@ -152,6 +153,7 @@ func runSSE(ctx context.Context, resp *http.Response, r *Report, t *recorder, ob
 	r.BodyComplete = true
 	r.Limit = "Stream ended at EOF"
 	if len(r.Events) == 0 {
+		r.State = "Partial"
 		r.Limit = "Stream ended before a complete data event"
 	}
 }

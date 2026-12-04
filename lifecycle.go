@@ -29,6 +29,7 @@ func (a *workspace) service(now time.Time) bool {
 			cancel()
 			l.fail(e)
 			l.nextPrune = now.Add(time.Hour)
+			a.analysis.loaded = false
 			l.dirty = true
 			changed = true
 		}

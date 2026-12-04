@@ -202,6 +202,8 @@ type Event struct {
 	Kind    string
 }
 type Report struct {
+	Started                                                                    time.Time
+	Reads                                                                      ReadTiming
 	Mode                                                                       Mode
 	Target, Route, DNSPosition, State, Error, HTTPVersion, Remote, ContentType string
 	Status                                                                     int
@@ -408,6 +410,7 @@ func (t *recorder) mark(name, detail, state string) {
 func (t *recorder) snapshot(r *Report) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	r.Started = t.start
 	r.Total = time.Since(t.start)
 	r.Spans = append([]Span(nil), t.spans...)
 	for i := range r.Spans {
@@ -438,6 +441,19 @@ func (r Report) Text() string {
 	if r.HasBody {
 		fmt.Fprintf(&b, "Body/stream observation: %s; complete=%t\n", r.BodyTime.Round(time.Microsecond), r.BodyComplete)
 	}
+	if r.Reads.Count > 0 {
+		fmt.Fprintf(&b, "Application body reads: %d; first=%s since request start; last=%s; tail=%s\n", r.Reads.Count, r.Reads.First.Round(time.Microsecond), r.Reads.Last.Round(time.Microsecond), r.Reads.Tail.Round(time.Microsecond))
+		if r.Reads.Count > 1 {
+			fmt.Fprintf(&b, "Maximum read gap: %s\n", r.Reads.MaxGap.Round(time.Microsecond))
+		}
+		for _, v := range r.Reads.Samples {
+			fmt.Fprintf(&b, "Read #%d +%s bytes=%d\n", v.Index, v.At.Round(time.Microsecond), v.Bytes)
+		}
+		if r.Reads.Count > int64(len(r.Reads.Samples)) {
+			fmt.Fprintln(&b, "Read sample list truncated; aggregates cover all reads")
+		}
+	}
+
 	if r.Limit != "" {
 		fmt.Fprintf(&b, "Stop reason: %s\n", r.Limit)
 	}

@@ -253,13 +253,15 @@ func (e Engine) request(ctx context.Context, p prepared, route *url.URL, cl *htt
 	}
 	t.begin("body", "Response body", "Up to 1 MiB")
 	start := time.Now()
-	n, err := io.Copy(io.Discard, io.LimitReader(resp.Body, maxBody+1))
+	reader := &timingReader{r: io.LimitReader(resp.Body, maxBody+1), start: t.start}
+	n, err := io.Copy(io.Discard, reader)
+	r.Reads = reader.finish()
 	r.Bytes = n
 	r.BodyTime = time.Since(start)
 	r.HasBody = true
 	if err != nil {
 		endError(ctx, &r, err)
-		t.end("body", "Failed", r.Error)
+		t.end("body", r.State, r.Error)
 		return
 	}
 	if n > maxBody {

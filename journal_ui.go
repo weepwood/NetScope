@@ -317,11 +317,21 @@ func (l *libraryState) recordProtocol(page int, r protocol.Report) {
 	}
 	state := journal.State(r.State)
 	note := fmt.Sprintf("%s · %s · %d bytes · %d events · reused=%t", r.State, r.HTTPVersion, r.Bytes, len(r.Events), r.Reused)
+	if r.Reads.Count > 0 {
+		note += fmt.Sprintf(" · reads=%d · first read %.2f ms · tail %.2f ms", r.Reads.Count, float64(r.Reads.First)/float64(time.Millisecond), float64(r.Reads.Tail)/float64(time.Millisecond))
+		if r.Reads.Count > 1 {
+			note += fmt.Sprintf(" · max read gap %.2f ms", float64(r.Reads.MaxGap)/float64(time.Millisecond))
+		}
+	}
 	// r.Error is classified by protocol, not copied from upstream bodies or URL errors.
 	if r.Error != "" {
 		note += " · " + r.Error
 	}
-	rec := journal.Record{At: time.Now(), Kind: kind, Target: r.Target, Route: r.Route, State: state, LatencyMS: journal.MS(r.Total), HTTPStatus: r.Status, Attempts: 1, Note: note}
+	at := r.Started
+	if at.IsZero() {
+		at = time.Now()
+	}
+	rec := journal.Record{At: at, Kind: kind, Target: r.Target, Route: r.Route, State: state, LatencyMS: journal.MS(r.Total), HTTPStatus: r.Status, Attempts: 1, Note: note}
 	if state == "OK" {
 		rec.Success = 1
 	}
@@ -734,6 +744,9 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 						ui.Row(c).Gap(8).Children(func() {
 							if ui.Button(c, a.tr("Copy summary")).Clicked() {
 								a.copyText(c, fmt.Sprintf("%s | %s | %s | %s\n%s\n%s", r.At.Format(time.RFC3339), r.Kind, r.Target, r.State, r.Note, r.Anomaly))
+							}
+							if ui.Button(c, a.tr("Related evidence")).Clicked() {
+								a.openAnalysis(r.Kind, r.Target)
 							}
 							if ui.Button(c, a.tr("Copy target")).Clicked() {
 								a.copyText(c, r.Target)

@@ -12,6 +12,15 @@ func (a *workspace) navigate(page int) {
 	a.library.confirmClear = false
 	a.library.confirmDelete = 0
 	a.network.authorized = false
+	a.analysis.remove = 0
+	if a.page == analysisPage {
+		a.analysis.records = nil
+		a.analysis.recent = nil
+		a.analysis.loaded = false
+	}
+	if page == analysisPage {
+		a.analysis.loaded = false
+	}
 	a.page = page
 }
 func (a *workspace) shortcuts(c *ui.Context) {

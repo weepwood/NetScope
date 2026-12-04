@@ -27,14 +27,20 @@ type advancedEvent struct {
 	err      error
 }
 type advancedResult struct {
-	reports  []protocol.Report
-	live     []liveEvent
-	selected int
-	message  string
+	reports                                []protocol.Report
+	previous                               []protocol.Report
+	compareOpen                            bool
+	eventIndex, readIndex, streamThreshold int
+	eventWindow, readWindow                chartWindow
+	eventMetric, readMetric                int
+	live                                   []liveEvent
+	selected                               int
+	message                                string
 }
 type advancedState struct {
 	defaultDeadline    int
 	configuredDefaults bool
+	keepPrevious       bool
 	onReport           func(int, protocol.Report)
 	forms              [5]advancedForm
 	results            [5]advancedResult
@@ -91,7 +97,11 @@ func (s *advancedState) start(page int) {
 	// Do not keep passwords or user-entered message payload after launching the job.
 	f.password = ""
 	f.message = ""
+	prev := v.reports
 	*v = advancedResult{}
+	if s.keepPrevious {
+		v.previous = prev
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
 	s.busy = true
@@ -287,16 +297,28 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 						ui.Text(c, a.tr("Selected")).Width(74).FontSize(11).TextColor(t.Accent)
 					} else if ui.Button(c, fmt.Sprintf(a.tr("Inspect %d"), i+1)).Clicked() {
 						v.selected = i
+						v.eventIndex = 0
+						v.readIndex = 0
+						v.eventWindow.reset()
+						v.readWindow.reset()
 					}
 				})
 			}
 		})
+		a.protocolComparisons(c, v)
+
+		a.streamAnalysis(c, v, v.reports[v.selected])
 		a.protocolReport(c, v.reports[v.selected])
 	})
 }
 func (a *workspace) protocolReport(c *ui.Context, r protocol.Report) {
 	t := c.Theme()
-	ui.Textf(c, a.tr("%s · %s"), r.Target, r.Route).FontSize(12).TextColor(t.TextMuted)
+	ui.Row(c).Gap(8).Children(func() {
+		ui.Textf(c, a.tr("%s · %s"), r.Target, r.Route).Grow(1).MinWidth(0).FontSize(12).TextColor(t.TextMuted)
+		if ui.Button(c, a.tr("Related evidence")).Clicked() {
+			a.openAnalysis(string(r.Mode), r.Target)
+		}
+	})
 	if r.Error != "" {
 		ui.Text(c, r.Error).FontSize(13).Bold()
 	}
