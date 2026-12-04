@@ -46,7 +46,9 @@ type libraryState struct {
 func dbContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), 2*time.Second)
 }
-func (a *workspace) manualBusy() bool  { return a.running || a.tools.busy || a.advanced.busy }
+func (a *workspace) manualBusy() bool {
+	return a.running || a.tools.busy || a.advanced.busy || a.network.busy
+}
 func (a *workspace) monitorBusy() bool { return a.library.scheduler.Active() != 0 }
 func (a *workspace) anyBusy() bool     { return a.manualBusy() || a.monitorBusy() }
 func (l *libraryState) init(s *journal.Store) {
@@ -101,7 +103,7 @@ func (l *libraryState) save(records []journal.Record) error {
 	return nil
 }
 
-var kinds = []string{"", "Diagnostics", "TCP", "ICMP", "DNS", "HTTP", "TLS", "Proxy", "SSE", "WebSocket", "Monitor TCP", "Monitor HTTP"}
+var kinds = []string{"", "Diagnostics", "TCP", "ICMP", "DNS", "HTTP", "TLS", "Proxy", "SSE", "WebSocket", "Monitor TCP", "Monitor HTTP", "Route Trace", "Download", "Upload", "Stability", "IP Inspector"}
 var states = []string{"", "OK", "Failed", "Partial", "Canceled", "Unavailable"}
 
 func (l *libraryState) filter() journal.Filter {

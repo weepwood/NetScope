@@ -38,3 +38,11 @@
 - 真实 P0/P1 DNS/P2 HTTP 结果统一入库，查询参数不写入。UI 添加暂停任务、趋势、搜索、详情、JSON 导出、清空确认；Monitor/History 浅色、深色及 800×560 窄窗口离屏截图见 build/qa/p3-*.png。图表为测试夹具，不是公网观测。
 - go test -count=1 ./...、go vet ./...、go test -race -count=1 ./...、go build -o netscope . 均通过（macOS ARM64，约 22 MB）。
 - 未启动真实外部监控、未验证真实窗口逐项操作、长时间运行/休眠/多实例调度、Windows/Linux 实机、签名打包或发布。未推送。
+
+## P4 验收 · v0.5.0
+
+- 73 个顶层测试通过（P0–P3 58 项 + P4 内核 11 项 + UI/历史 4 项），另有实际 IPv4/IPv6 回环路由子测试通过。
+- 真实本地 macOS traceroute/traceroute6、逐跳解析/聚合、不可达标记、取消；有限下载、EOF、重定向禁用、压缩响应拒绝、上传大小/提前响应、流读取间隔/取消、HTTP 代理及地址族对照；IP 提供者与本地网卡。
+- UI：授权绑定参数、预算变化使授权失效、真实任务与 SQLite 历史集成、跨页取消、互斥、本地 IP 及路由操作，三页深浅色和 800×560 窄窗口离屏截图。截图使用测试数据，不是公网观测。
+- go test -count=1 ./...、go vet ./...、go test -race -count=1 ./...、go build -o netscope . 均通过（macOS ARM64，约 23 MB）。
+- 未执行实际 VPS/公网性能或多跳压测、真实 HTTPS/SOCKS5 性能代理实测、真实窗口逐项操作、长时运行、Windows/Linux 实机、签名打包或发布。未推送。

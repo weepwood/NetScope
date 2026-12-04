@@ -24,6 +24,7 @@ type workspace struct {
 	tools           toolState
 	advanced        advancedState
 	library         libraryState
+	network         networkState
 }
 
 func (a *workspace) start() {
@@ -68,8 +69,9 @@ func (a *workspace) view(c *ui.Context) {
 	a.collect()
 	a.tools.collect()
 	a.advanced.collect()
+	a.collectNetwork()
 	a.tickLibrary(c)
-	if a.running || a.tools.busy || a.advanced.busy {
+	if a.manualBusy() {
 		c.After(100 * time.Millisecond)
 	}
 	t := c.Theme()
@@ -92,6 +94,11 @@ func (a *workspace) view(c *ui.Context) {
 					ui.SidebarItem(c, "8", navIcons[8], "SSE Inspector")
 					ui.SidebarItem(c, "9", navIcons[9], "WebSocket")
 				})
+				ui.SidebarSection(c, "NETWORK", nil, func() {
+					ui.SidebarItem(c, "11", navIcons[7], "Route Trace")
+					ui.SidebarItem(c, "12", navIcons[3], "Performance")
+					ui.SidebarItem(c, "13", navIcons[4], "IP Inspector")
+				})
 				ui.SidebarSection(c, "LIBRARY", nil, func() {
 					ui.SidebarItem(c, "10", navIcons[3], "Monitor")
 					historyLabel := "Session history"
@@ -102,14 +109,20 @@ func (a *workspace) view(c *ui.Context) {
 					ui.SidebarItem(c, "2", navIcons[2], "About")
 				})
 			}).Grow(1).Changed() {
-				if n, err := strconv.Atoi(current); err == nil && n >= 0 && n < 11 {
+				if n, err := strconv.Atoi(current); err == nil && n >= 0 && n < 14 {
 					a.page = n
 				}
 			}
 			ui.Text(c, "LOCAL ONLY").FontSize(10).Bold().TextColor(t.TextMuted)
-			ui.Text(c, "Local workspace · v0.4.0").FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, "Local workspace · v0.5.0").FontSize(11).TextColor(t.TextMuted)
 			if a.library.problem != "" {
 				ui.Text(c, "History storage error").FontSize(10).Bold()
+			}
+			if a.network.busy {
+				ui.Text(c, "Network test running").FontSize(11).TextColor(t.Accent)
+				if a.page != a.network.page && ui.Button(c, "Cancel network test").Disabled(a.network.canceling).Clicked() {
+					a.network.stop()
+				}
 			}
 			if a.monitorBusy() {
 				ui.Text(c, "Monitor running").FontSize(11).TextColor(t.Accent)
@@ -139,8 +152,8 @@ func (a *workspace) view(c *ui.Context) {
 		ui.Column(c.Key("main")).Grow(1).MinWidth(0).Gap(0).Children(func() {
 			ui.Row(c).Padding(20, 24).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 				ui.Column(c).Grow(1).Gap(4).Children(func() {
-					ui.Text(c, []string{"Connection diagnostics", "History", "About NetScope", "Connectivity", "DNS Inspector", "HTTP Trace", "TLS Inspector", "Proxy Inspector", "SSE Inspector", "WebSocket Inspector", "Monitor"}[a.page]).FontSize(22).Bold()
-					ui.Text(c, []string{"Inspect a real connection, layer by layer.", "Search and export local diagnostic summaries.", "A local-first native network toolkit.", "Measure TCP and ICMP latency, including IPv4 / IPv6.", "Compare system and explicit DNS resolvers.", "Inspect request phases, body transfer and connection reuse.", "Inspect a verified TLS handshake and peer certificates.", "Compare direct and explicit proxy connections.", "Observe event arrival and gaps without retaining payloads.", "Inspect upgrade, message timing and peer closure.", "Schedule authorized TCP and HTTP observations."}[a.page]).FontSize(12).TextColor(t.TextMuted)
+					ui.Text(c, []string{"Connection diagnostics", "History", "About NetScope", "Connectivity", "DNS Inspector", "HTTP Trace", "TLS Inspector", "Proxy Inspector", "SSE Inspector", "WebSocket Inspector", "Monitor", "Route Trace", "Performance", "IP Inspector"}[a.page]).FontSize(22).Bold()
+					ui.Text(c, []string{"Inspect a real connection, layer by layer.", "Search and export local diagnostic summaries.", "A local-first native network toolkit.", "Measure TCP and ICMP latency, including IPv4 / IPv6.", "Compare system and explicit DNS resolvers.", "Inspect request phases, body transfer and connection reuse.", "Inspect a verified TLS handshake and peer certificates.", "Compare direct and explicit proxy connections.", "Observe event arrival and gaps without retaining payloads.", "Inspect upgrade, message timing and peer closure.", "Schedule authorized TCP and HTTP observations.", "Inspect observed route hops and repeated replies.", "Bounded download, upload and stream stability tests.", "Inspect local interfaces and explicit IP information providers."}[a.page]).FontSize(12).TextColor(t.TextMuted)
 				})
 			})
 			switch a.page {
@@ -154,6 +167,12 @@ func (a *workspace) view(c *ui.Context) {
 				}
 			case 10:
 				a.monitorView(c)
+			case 11:
+				a.routeView(c)
+			case 12:
+				a.transferView(c)
+			case 13:
+				a.ipView(c)
 			case 3:
 				a.connectivity(c)
 			case 4:
@@ -162,7 +181,7 @@ func (a *workspace) view(c *ui.Context) {
 				a.advancedView(c, a.page)
 			case 2:
 				ui.Scroll(c).Grow(1).Padding(24).Gap(16).Children(func() {
-					ui.Text(c, "NetScope 0.3.0 · MyGo Native UI").FontSize(18).Bold()
+					ui.Text(c, "NetScope 0.5.0 · MyGo Native UI").FontSize(18).Bold()
 					ui.Text(c, "DNS, TCP, TLS and HTTP/1.1 are measured on a direct connection. TLS certificates are verified. No redirect or response body is fetched; any valid HTTP status proves a response, not application health.")
 					ui.Text(c, "Explicit HTTP/HTTPS/SOCKS5 proxies are supported in protocol inspectors; no system settings changes or telemetry. Local SQLite history and opt-in in-app monitoring are available. A connection diagnostic has a 15-second deadline; repeated probes have per-attempt deadlines. ICMP uses system ping on macOS/Linux.")
 					ui.Text(c, "Use only endpoints you are authorized to test. Avoid URLs containing sensitive path or query values.")
@@ -184,8 +203,8 @@ func (a *workspace) diagnostics(c *ui.Context) {
 						a.message = "Canceling…"
 					}
 				} else {
-					clicked := ui.PrimaryButton(c.Key("run"), "Run diagnostic").Disabled(a.tools.busy || a.advanced.busy || a.monitorBusy()).Clicked()
-					if clicked || (submit && !a.tools.busy && !a.advanced.busy && !a.monitorBusy()) {
+					clicked := ui.PrimaryButton(c.Key("run"), "Run diagnostic").Disabled(a.tools.busy || a.advanced.busy || a.monitorBusy() || a.network.busy).Clicked()
+					if clicked || (submit && !a.tools.busy && !a.advanced.busy && !a.monitorBusy() && !a.network.busy) {
 						a.start()
 					}
 				}
@@ -314,6 +333,7 @@ func main() {
 		log.Fatal(err)
 	}
 	state.library.scheduler.PauseAll()
+	state.network.stop()
 	state.tools.stop()
 	state.advanced.stop()
 	if state.cancel != nil {
