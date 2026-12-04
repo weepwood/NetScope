@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +28,7 @@ type toolState struct {
 	cancel                          context.CancelFunc
 	events                          chan toolEvent
 	samples                         []probe.Sample
+	selectedSample                  int
 	records                         []probe.DNSResult
 	config                          probe.Config
 	query                           string
@@ -104,6 +106,7 @@ func (s *toolState) startProbe() {
 		return
 	}
 	s.samples = nil
+	s.selectedSample = 0
 	s.config = cfg
 	ctx, cancel, ch := s.begin(3)
 	go func() {
@@ -170,7 +173,7 @@ func (s *toolState) startDNS() {
 func (a *workspace) connectivity(c *ui.Context) {
 	s := &a.tools
 	t := c.Theme()
-	locked := a.running || s.busy || a.advanced.busy || a.monitorBusy() || a.network.busy
+	locked := a.anyBusy() || a.closing
 	ui.Scroll(c.Key("probe-scroll")).Grow(1).Padding(22).Gap(16).Children(func() {
 		ui.Column(c).Background(t.Surface).Radius(10).Border(1, t.Border).Padding(14).Gap(10).Children(func() {
 			ui.Row(c).Gap(10).Children(func() {
@@ -317,6 +320,23 @@ func (a *workspace) sampleSummary(c *ui.Context, f probe.Family, samples []probe
 func (a *workspace) latencyChart(c *ui.Context, samples []probe.Sample, count int) {
 	t := c.Theme()
 	data := append([]probe.Sample(nil), samples...)
+	indices := []float64{}
+	// Sample indices are shared by both address families.
+	actual := []int{}
+	seen := map[int]bool{}
+	for _, v := range data {
+		if v.Index > 0 && v.Index <= count && !seen[v.Index] {
+			actual = append(actual, v.Index)
+			seen[v.Index] = true
+		}
+	}
+	sort.Ints(actual)
+	indices = nil
+	for _, v := range actual {
+		indices = append(indices, float64(v-1)/float64(max(1, count-1)))
+	}
+	a.tools.selectedSample = selectedIndex(a.tools.selectedSample, len(actual))
+
 	top := time.Millisecond
 	for _, v := range data {
 		if v.Status == probe.OK && v.RTTValid && v.RTT > top {
@@ -332,9 +352,17 @@ func (a *workspace) latencyChart(c *ui.Context, samples []probe.Sample, count in
 			ui.Text(c, a.tr("● IPv6")).FontSize(11).TextColor(alt)
 		})
 		ui.Textf(c, a.tr("Shared scale 0 – %s · gaps = unsuccessful / missing"), ms(top)).FontSize(11).TextColor(muted)
-		ui.Box(c).Height(116).Draw(func(p *ui.Painter, r ui.Rect) {
+		chart := ui.Box(c.Key("probe-chart")).Height(138)
+		if i, ok := chartPointer(chart, 56, 8, indices); ok {
+			a.tools.selectedSample = i
+		}
+		selected := 0
+		if len(actual) > 0 {
+			selected = actual[a.tools.selectedSample]
+		}
+		chart.Draw(func(p *ui.Painter, r ui.Rect) {
 			x0, y0 := r.X+56, r.Y+9
-			w, h := r.W-64, r.H-18
+			w, h := r.W-64, r.H-38
 			if w <= 0 || h <= 0 {
 				return
 			}
@@ -345,6 +373,10 @@ func (a *workspace) latencyChart(c *ui.Context, samples []probe.Sample, count in
 					label := ui.Span{Text: fmt.Sprintf("%.1f", float64(top)*float64(4-i)/4/float64(time.Millisecond)), Size: 10, Color: muted}
 					p.RichText(r.X, y-6, 0, label)
 				}
+			}
+			if selected > 0 {
+				x := x0 + w*float32(selected-1)/float32(max(1, count-1))
+				p.Line(x, y0, x, y0+h, 1, muted)
 			}
 			for _, family := range []probe.Family{probe.V4, probe.V6} {
 				color := accent
@@ -357,8 +389,18 @@ func (a *workspace) latencyChart(c *ui.Context, samples []probe.Sample, count in
 					if v.Family != family {
 						continue
 					}
-					if v.Status != probe.OK || !v.RTTValid || v.Index < 1 {
+					if v.Index < 1 || v.Index > count {
 						prev = 0
+						continue
+					}
+					if v.Status != probe.OK || !v.RTTValid {
+						prev = 0
+						x := x0 + w*float32(v.Index-1)/float32(max(1, count-1))
+						yy := y0 + h + 9
+						if family == probe.V6 {
+							yy += 8
+						}
+						p.FillPath((&ui.Path{}).Circle(x, yy, 3), statusColor(t, string(v.Status)))
 						continue
 					}
 					x := x0 + w*float32(v.Index-1)/float32(max(1, count-1))
@@ -367,7 +409,11 @@ func (a *workspace) latencyChart(c *ui.Context, samples []probe.Sample, count in
 						path := (&ui.Path{}).MoveTo(px, py).LineTo(x, y)
 						p.StrokePath(path, 1.7, color)
 					}
-					p.FillPath((&ui.Path{}).Circle(x, y, 2.8), color)
+					radius := float32(2.8)
+					if v.Index == selected {
+						radius = 4.5
+					}
+					p.FillPath((&ui.Path{}).Circle(x, y, radius), color)
 					prev, px, py = v.Index, x, y
 				}
 			}
@@ -377,12 +423,32 @@ func (a *workspace) latencyChart(c *ui.Context, samples []probe.Sample, count in
 			ui.Spacer(c)
 			ui.Textf(c, a.tr("%d"), count).FontSize(10).TextColor(muted)
 		})
+		ui.Text(c, a.tr("Status dots below plot are non-RTT observations; no zero latency is inferred.")).FontSize(10).TextColor(muted)
+		a.chartStepper(c, "probe-stepper", &a.tools.selectedSample, len(actual))
+		if len(actual) > 0 {
+			index := actual[a.tools.selectedSample]
+			for _, v := range data {
+				if v.Index == index {
+					value := "—"
+					if v.Status == probe.OK && v.RTTValid {
+						value = ms(v.RTT)
+					}
+					ui.Row(c.Key(fmt.Sprintf("probe-inspect-%s-%d", v.Family, v.Index))).Gap(8).Children(func() {
+						ui.Text(c, string(v.Family)).FontSize(11)
+						ui.Text(c, a.tr(string(v.Status))).FontSize(11).TextColor(statusColor(t, string(v.Status)))
+						ui.Spacer(c)
+						ui.Text(c, value).FontSize(12).Bold().FontFeatures("tnum")
+					})
+				}
+			}
+		}
+
 	})
 }
 func (a *workspace) dnsView(c *ui.Context) {
 	s := &a.tools
 	t := c.Theme()
-	locked := a.running || s.busy || a.advanced.busy || a.monitorBusy() || a.network.busy
+	locked := a.anyBusy() || a.closing
 	ui.Scroll(c.Key("dns-scroll")).Grow(1).Padding(22).Gap(16).Children(func() {
 		ui.Column(c).Background(t.Surface).Border(1, t.Border).Radius(10).Padding(14).Gap(10).Children(func() {
 			ui.Text(c, a.tr("HOSTNAME")).FontSize(11).Bold().TextColor(t.TextMuted)

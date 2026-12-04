@@ -152,7 +152,7 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 	f := s.form(page)
 	v := &s.results[page-5]
 	t := c.Theme()
-	locked := a.running || a.tools.busy || s.busy || a.monitorBusy() || a.network.busy
+	locked := a.anyBusy() || a.closing
 	ui.Scroll(c.Key(fmt.Sprintf("advanced-%d", page))).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
 		ui.Column(c).Background(t.Surface).Border(1, t.Border).Radius(10).Padding(14).Gap(10).Children(func() {
 			label := "TARGET URL · GET"

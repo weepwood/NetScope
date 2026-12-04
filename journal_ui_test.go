@@ -139,6 +139,8 @@ func TestHistorySearchDetailsExportAndClear(t *testing.T) {
 	if e := tt.Click("Export JSON"); e != nil {
 		t.Fatal(e)
 	}
+	waitStorage(t, a)
+	tt.SetSize(1050, 720)
 	files, e := filepath.Glob(filepath.Join(l.store.Dir, "exports", "*.json"))
 	if e != nil || len(files) != 1 {
 		t.Fatal(files, e)

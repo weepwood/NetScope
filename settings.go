@@ -1,10 +1,8 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"path/filepath"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 	"netscope/internal/journal"
@@ -16,6 +14,7 @@ type settingsState struct {
 	backups     []string
 	selected    string
 	confirm     bool
+	confirmName string
 	notice      string
 }
 
@@ -90,7 +89,7 @@ func (a *workspace) settingsView(c *ui.Context) {
 	}
 	locked := a.anyBusy() || a.library.scheduler.EnabledCount() > 0
 	ui.Scroll(c.Key("settings-scroll")).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
-		ui.Column(c).Padding(14).Gap(12).Background(t.Surface).Border(1, t.Border).Radius(cardRadius).Children(func() {
+		ui.Column(c).Padding(12).Gap(8).Background(t.Surface).Border(1, t.Border).Radius(cardRadius).Children(func() {
 			ui.Text(c, a.tr("Appearance")).FontSize(16).Bold()
 			ui.Row(c).Gap(10).Wrap().Children(func() {
 				ui.Text(c, a.tr("Language")).Width(115).FontSize(12)
@@ -136,36 +135,32 @@ func (a *workspace) settingsView(c *ui.Context) {
 			ui.Text(c, a.tr("Logical JSON backups contain local history, monitor definitions and preferences. They are not encrypted.")).FontSize(11).TextColor(t.TextMuted)
 			ui.Text(c, filepath.Join(a.library.store.Dir, "backups")).FontSize(11).TextColor(t.TextMuted)
 			ui.Row(c).Gap(8).Wrap().Children(func() {
-				if ui.Button(c, a.tr("Create backup")).Disabled(locked).Clicked() {
-					ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-					path, e := a.library.store.Backup(ctx)
-					cancel()
-					if e != nil {
-						s.notice = e.Error()
-					} else {
-						s.notice = a.tr("Backup created") + ": " + filepath.Base(path)
-						a.refreshBackups()
-						s.selected = filepath.Base(path)
-					}
+				if ui.Button(c, a.tr("Create backup")).Disabled(locked || s.confirm).Clicked() {
+					a.startBackup()
 				}
-				if ui.Button(c, a.tr("Refresh backups")).Clicked() {
+				if ui.Button(c, a.tr("Refresh backups")).Disabled(locked).Clicked() {
 					s.confirm = false
+					s.confirmName = ""
 					a.refreshBackups()
 				}
 			})
 			if len(s.backups) > 0 {
 				if ui.Select(c.Key("backup-selection"), &s.selected, s.backups).Disabled(locked).Changed() {
 					s.confirm = false
+					s.confirmName = ""
 				}
 				if !s.confirm {
 					if ui.Button(c, a.tr("Restore selected backup")).Disabled(locked).Clicked() {
 						s.confirm = true
+						s.confirmName = s.selected
 					}
 				} else {
 					ui.Text(c, a.tr("Restore replaces current records, monitor definitions and settings. A safety backup is created first.")).FontSize(12).Bold()
+					ui.Text(c, s.confirmName).FontSize(10).TextColor(t.TextMuted).SingleLine()
 					ui.Row(c).Gap(8).Children(func() {
 						if ui.Button(c, a.tr("Cancel")).Clicked() {
 							s.confirm = false
+							s.confirmName = ""
 						}
 						if ui.Button(c, a.tr("Confirm restore")).Disabled(locked).Clicked() {
 							a.restoreSelected()
@@ -186,16 +181,16 @@ func (a *workspace) restoreSelected() {
 	if a.anyBusy() || a.library.scheduler.EnabledCount() > 0 || !s.confirm || a.library.store == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	safety, e := a.library.store.Restore(ctx, s.selected)
-	if e != nil {
-		s.notice = e.Error()
-		if safety != "" {
-			s.notice += " · " + filepath.Base(safety)
-		}
+	if s.confirmName == "" || s.confirmName != s.selected {
+		s.confirm = false
+		s.confirmName = ""
+		s.notice = "Backup selection changed; confirm again"
 		return
 	}
+	a.startRestore(s.confirmName)
+}
+func (a *workspace) finishRestore(safety string) {
+	s := &a.settings
 	store := a.library.store
 	a.library = libraryState{}
 	a.library.init(store)
@@ -204,6 +199,7 @@ func (a *workspace) restoreSelected() {
 	p, e := store.Preferences(prefCtx)
 	if e != nil {
 		a.library.fail(e)
+		a.prefs.SaveHistory = false
 	} else {
 		a.prefs = p
 	}
@@ -220,6 +216,7 @@ func (a *workspace) restoreSelected() {
 	a.network.labels = nil
 	a.network.ip = nil
 	s.confirm = false
+	s.confirmName = ""
 	s.draft = a.prefs
 	a.refreshBackups()
 	s.notice = fmt.Sprintf("%s: %s", a.tr("Restore complete; safety backup"), filepath.Base(safety))

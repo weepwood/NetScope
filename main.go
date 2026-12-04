@@ -29,6 +29,7 @@ type workspace struct {
 	closing         bool
 	nativePulse     bool
 	settings        settingsState
+	storage         storageJob
 }
 
 func (a *workspace) start() {
@@ -81,6 +82,7 @@ func (a *workspace) view(c *ui.Context) {
 			c.After(100 * time.Millisecond)
 		}
 	}
+	a.shortcuts(c)
 	c.SetTheme(workspaceTheme(c.Theme(), a.prefs.Theme))
 	t := c.Theme()
 	ui.Row(c).Fill().AlignItems(ui.Stretch).Background(t.Background).Children(func() {
@@ -104,13 +106,17 @@ func (a *workspace) view(c *ui.Context) {
 				}
 			}).Grow(1).Changed() {
 				if n, err := strconv.Atoi(current); err == nil && n >= 0 && n < len(pages) {
-					a.page = n
+					a.navigate(n)
 				}
 			}
 			ui.Text(c, a.tr("LOCAL ONLY")).FontSize(10).Bold().TextColor(t.TextMuted)
-			ui.Text(c, a.tr("Local workspace · v0.6.0")).FontSize(11).TextColor(t.TextMuted)
+
+			ui.Text(c, a.tr("Local workspace · v0.7.0")).FontSize(11).TextColor(t.TextMuted)
 			if a.library.problem != "" {
 				ui.Text(c, a.tr("History storage error")).FontSize(10).Bold()
+			}
+			if a.storageBusy() {
+				ui.Text(c, a.tr("Storage operation running")).FontSize(11).TextColor(t.Accent)
 			}
 			if a.network.busy {
 				ui.Text(c, a.tr("Network test running")).FontSize(11).TextColor(t.Accent)
@@ -177,10 +183,11 @@ func (a *workspace) view(c *ui.Context) {
 				a.advancedView(c, a.page)
 			case 2:
 				ui.Scroll(c).Grow(1).Padding(24).Gap(16).Children(func() {
-					ui.Text(c, a.tr("NetScope 0.6.0 · MyGo Native UI")).FontSize(18).Bold()
+					ui.Text(c, a.tr("NetScope 0.7.0 · MyGo Native UI")).FontSize(18).Bold()
 					ui.Text(c, a.tr("DNS, TCP, TLS and HTTP/1.1 are measured on a direct connection. TLS certificates are verified. No redirect or response body is fetched; any valid HTTP status proves a response, not application health."))
 					ui.Text(c, a.tr("Explicit HTTP/HTTPS/SOCKS5 proxies are supported in protocol inspectors; no system settings changes or telemetry. Local SQLite history and opt-in in-app monitoring are available. A connection diagnostic has a 15-second deadline; repeated probes have per-attempt deadlines. ICMP uses system ping on macOS/Linux."))
 					ui.Text(c, a.tr("Use only endpoints you are authorized to test. Avoid URLs containing sensitive path or query values."))
+					ui.Text(c, a.tr("F6 History · F7 Monitor · F8 Settings")).FontSize(12).TextColor(t.TextMuted)
 				})
 			}
 		})
@@ -199,8 +206,8 @@ func (a *workspace) diagnostics(c *ui.Context) {
 						a.message = "Canceling…"
 					}
 				} else {
-					clicked := ui.PrimaryButton(c.Key("run"), a.tr("Run diagnostic")).Disabled(a.tools.busy || a.advanced.busy || a.monitorBusy() || a.network.busy).Clicked()
-					if clicked || (submit && !a.tools.busy && !a.advanced.busy && !a.monitorBusy() && !a.network.busy) {
+					clicked := ui.PrimaryButton(c.Key("run"), a.tr("Run diagnostic")).Disabled(a.anyBusy() || a.closing).Clicked()
+					if clicked || (submit && !a.anyBusy() && !a.closing) {
 						a.start()
 					}
 				}
@@ -299,7 +306,7 @@ func (a *workspace) historyView(c *ui.Context) {
 				if ui.Button(c, a.tr("View report")).Disabled(a.running).Clicked() {
 					copy := r
 					a.report = &copy
-					a.page = 0
+					a.navigate(0)
 				}
 			})
 		}
@@ -334,6 +341,7 @@ func main() {
 			state.prefs = p
 		} else {
 			state.library.fail(e)
+			state.prefs.SaveHistory = false
 		}
 	}
 	state.applyPreferences()

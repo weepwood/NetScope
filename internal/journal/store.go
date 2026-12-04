@@ -165,6 +165,11 @@ func (s *Store) SetRetention(ctx context.Context, n int, now time.Time) error {
 	return tx.Commit()
 }
 func (s *Store) AddTask(ctx context.Context, t Task) (int64, error) {
+	check := t
+	check.ID = 1
+	if e := validateTask(check); e != nil {
+		return 0, e
+	}
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
 		return 0, e

@@ -188,7 +188,7 @@ func TestStreamGapAndCancellation(t *testing.T) {
 	defer s.Close()
 	c := TransferConfig{Mode: "Stability", Target: s.URL, Family: "Auto", Limit: 4096, Seconds: 1}
 	r := transfer(t, c)[0]
-	if r.State != "Timeout" || r.Bytes != 11 || r.MaxGap < 30*time.Millisecond || r.TailGap < 500*time.Millisecond {
+	if r.State != "Partial" || r.Bytes != 11 || r.MaxGap < 30*time.Millisecond || r.TailGap < 500*time.Millisecond {
 		t.Fatal(r)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

@@ -160,7 +160,7 @@ func (m *meter) add(n int) {
 }
 func (m *meter) flush(now time.Time) {
 	elapsed := now.Sub(m.last).Seconds()
-	if elapsed <= 0 || len(m.points) >= 64 {
+	if elapsed <= 0 || len(m.points) >= 64 || m.bytes == 0 {
 		return
 	}
 	p := Point{At: now.Sub(m.start), Bytes: m.bytes, Mbps: float64(m.bytes-m.lastBytes) * 8 / 1e6 / elapsed}
@@ -344,7 +344,7 @@ func runTransfer(parent context.Context, c TransferConfig, u *url.URL, rt route,
 		n, e := resp.Body.Read(buf[:min(int64(len(buf)), remaining)])
 		m.add(n)
 		remaining -= int64(n)
-		if remaining == 0 {
+		if remaining == 0 && (e == nil || errors.Is(e, io.EOF)) {
 			if errors.Is(e, io.EOF) {
 				r.State = "OK"
 				r.Detail = "Response EOF at payload cap"
@@ -366,7 +366,8 @@ func runTransfer(parent context.Context, c TransferConfig, u *url.URL, rt route,
 			if ctx.Err() != nil {
 				r.State = stopState(ctx)
 				r.Detail = "Observation stopped by deadline or cancellation"
-				if c.Mode == "Stability" && r.State == "Timeout" {
+				if c.Mode == "Stability" && r.State == "Timeout" && parent.Err() == nil {
+					r.State = "Partial"
 					r.Detail = "Observation deadline reached; not proof of a connection failure"
 				}
 			} else {

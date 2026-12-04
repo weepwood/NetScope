@@ -39,6 +39,7 @@ type networkState struct {
 	transfers                           []network.TransferReport
 	points                              map[string][]network.Point
 	labels                              []string
+	speedRoute, speedIndex              int
 	ipEndpoint                          string
 	ip                                  *network.IPReport
 	local                               []network.Address
@@ -100,6 +101,8 @@ func (s *networkState) start(page int) {
 		s.transfers = nil
 		s.points = map[string][]network.Point{}
 		s.labels = nil
+		s.speedRoute = 0
+		s.speedIndex = 0
 		ctx, cancel, ch := s.begin(page)
 		go func() {
 			defer cancel()
@@ -339,7 +342,9 @@ func (a *workspace) transferView(c *ui.Context) {
 	ui.Scroll(c.Key("transfer-scroll")).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
 		ui.Column(c).Padding(14).Gap(10).Background(t.Surface).Border(1, t.Border).Radius(cardRadius).Children(func() {
 			ui.Segmented(c.Key("transfer-mode"), &s.mode, a.tr("Download"), a.tr("Upload"), a.tr("Stability")).Disabled(locked)
+			ui.Text(c, a.tr("Authorized endpoint")).FontSize(11).Bold().TextColor(t.TextMuted)
 			ui.TextInput(c.Key("transfer-target"), &s.target).Label(a.tr("Authorized endpoint")).Placeholder(a.tr("https://your-server/test")).MaxLength(2048).Disabled(locked)
+			ui.Text(c, a.tr("Optional proxy")).FontSize(11).Bold().TextColor(t.TextMuted)
 			ui.TextInput(c.Key("transfer-proxy"), &s.proxy).Label(a.tr("Optional proxy")).Placeholder(a.tr("http:// or socks5:// host:port (no credentials)")).MaxLength(256).Disabled(locked)
 			ui.Row(c).Gap(10).Wrap().Children(func() {
 				ui.Segmented(c.Key("transfer-family"), &s.family, a.tr("Auto"), a.tr("IPv4"), a.tr("IPv6"), a.tr("Compare")).Disabled(locked)
@@ -424,22 +429,52 @@ func (a *workspace) transferView(c *ui.Context) {
 }
 func (a *workspace) speedChart(c *ui.Context) {
 	s := &a.network
+	if len(s.labels) == 0 {
+		return
+	}
 	t := c.Theme()
-	top, seconds := 1.0, 0.001
+	top, seconds := 0.0, 0.001
 	for _, label := range s.labels {
 		for _, p := range s.points[label] {
 			top = math.Max(top, p.Mbps)
 			seconds = math.Max(seconds, p.At.Seconds())
 		}
 	}
+	top = niceTop(top, 0.001)
 	ui.Column(c).Padding(12).Gap(7).Background(t.Surface).Border(1, t.Border).Radius(cardRadius).Children(func() {
 		ui.Text(c, a.tr("Application throughput")).FontSize(16).Bold()
-		ui.Textf(c, a.tr("0–%.2f Mbps · %.2f s payload observation"), top, seconds).FontSize(11).TextColor(t.TextMuted)
+		ui.Textf(c, a.tr("0–%s Mbps · %.2f s payload observation"), axisValue(top, top), seconds).FontSize(11).TextColor(t.TextMuted)
 		colors := []ui.Color{t.Accent, ui.Hex("#A282CF")}
+		s.speedRoute = selectedIndex(s.speedRoute, len(s.labels))
+		if len(s.labels) > 1 {
+			options := append([]string(nil), s.labels...)
+			label := options[s.speedRoute]
+			if ui.Select(c.Key("speed-route"), &label, options).Label(a.tr("Inspect route")).Changed() {
+				for i, v := range options {
+					if v == label {
+						s.speedRoute = i
+						s.speedIndex = 0
+						break
+					}
+				}
+			}
+		}
+		selectedLabel := s.labels[s.speedRoute]
+		data := s.points[selectedLabel]
+		s.speedIndex = selectedIndex(s.speedIndex, len(data))
+		xs := make([]float64, len(data))
+		for i, v := range data {
+			xs[i] = v.At.Seconds() / seconds
+		}
 		for i, label := range s.labels {
 			ui.Text(c, a.tr(label)).FontSize(11).TextColor(colors[i%2])
 		}
-		ui.Box(c).Height(130).Draw(func(p *ui.Painter, r ui.Rect) {
+		chart := ui.Box(c.Key("speed-chart")).Height(150)
+		if i, ok := chartPointer(chart, 52, 8, xs); ok {
+			s.speedIndex = i
+		}
+		chosen := s.speedIndex
+		chart.Draw(func(p *ui.Painter, r ui.Rect) {
 			x, y := r.X+52, r.Y+8
 			w, h := r.W-60, r.H-16
 			if w <= 0 || h <= 0 {
@@ -449,7 +484,7 @@ func (a *workspace) speedChart(c *ui.Context) {
 				yy := y + h*float32(i)/4
 				p.Line(x, yy, x+w, yy, 1, t.Border)
 				if i%2 == 0 {
-					p.Text(r.X, yy-5, fmt.Sprintf("%.1f", top*float64(4-i)/4), 10, t.TextMuted)
+					p.Text(r.X, yy-5, axisValue(top*float64(4-i)/4, top), 10, t.TextMuted)
 				}
 			}
 			for i, label := range s.labels {
@@ -461,11 +496,26 @@ func (a *workspace) speedChart(c *ui.Context) {
 					if j > 0 {
 						p.StrokePath((&ui.Path{}).MoveTo(px, py).LineTo(xx, yy), 1.5, color)
 					}
-					p.FillPath((&ui.Path{}).Circle(xx, yy, 2.5), color)
+					radius := float32(2.5)
+					if label == selectedLabel && j == chosen {
+						p.Line(xx, y, xx, y+h, 1, t.TextMuted)
+						radius = 4.5
+					}
+					p.FillPath((&ui.Path{}).Circle(xx, yy, radius), color)
 					px, py = xx, yy
 				}
 			}
 		})
+		ui.Row(c).Children(func() {
+			ui.Text(c, "0 s").FontSize(10).TextColor(t.TextMuted)
+			ui.Spacer(c)
+			ui.Textf(c, "%.2f s", seconds).FontSize(10).TextColor(t.TextMuted)
+		})
+		a.chartStepper(c, "speed-stepper", &s.speedIndex, len(data))
+		if len(data) > 0 {
+			p := data[s.speedIndex]
+			ui.Textf(c, a.tr("%.3f s · %.2f Mbps · %d cumulative bytes"), p.At.Seconds(), p.Mbps, p.Bytes).FontSize(12).Bold().FontFeatures("tnum")
+		}
 		ui.Text(c, a.tr("Upload rate measures bytes supplied to the HTTP transport, not TCP acknowledgment. Samples include read buffering and are not link speed.")).FontSize(11).TextColor(t.TextMuted)
 	})
 }

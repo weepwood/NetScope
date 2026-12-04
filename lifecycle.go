@@ -11,13 +11,13 @@ import (
 // tied to drawing frames, and at most one callback is outstanding.
 func (a *workspace) service(now time.Time) bool {
 	wasBusy := a.anyBusy()
-	changed := false
+	changed := a.collectStorage()
 	a.collect()
 	a.tools.collect()
 	a.advanced.collect()
 	a.collectNetwork()
 	l := &a.library
-	if l.store != nil {
+	if l.store != nil && !a.storageBusy() {
 		if l.scheduler.EnabledCount() > 0 || l.scheduler.Active() != 0 {
 			if e := l.scheduler.Tick(now, l.tasks, a.manualBusy() || a.closing, func(r journal.Record) error { return l.save([]journal.Record{r}) }); e != nil {
 				l.fail(e)
@@ -32,7 +32,7 @@ func (a *workspace) service(now time.Time) bool {
 			l.dirty = true
 			changed = true
 		}
-		if !a.closing && l.dirty && (a.page == 1 || a.page == 10) {
+		if !a.closing && l.dirty && !now.Before(l.nextRefresh) && (a.page == 1 || a.page == 10) {
 			l.refresh()
 			changed = true
 		}
@@ -65,6 +65,9 @@ func (a *workspace) shutdown() {
 	}
 	a.closing = true
 	a.library.scheduler.PauseAll()
+	if a.storageBusy() {
+		a.storage.cancel()
+	}
 	a.network.stop()
 	a.tools.stop()
 	a.advanced.stop()

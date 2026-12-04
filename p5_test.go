@@ -67,6 +67,8 @@ func TestSettingsBackupRestoreUI(t *testing.T) {
 	if e := tt.Click("Create backup"); e != nil {
 		t.Fatal(e)
 	}
+	waitStorage(t, a)
+	tt.SetSize(1050, 720)
 	if len(a.settings.backups) != 1 || a.settings.selected == "" {
 		t.Fatal(a.settings)
 	}
@@ -85,6 +87,8 @@ func TestSettingsBackupRestoreUI(t *testing.T) {
 	if e := tt.Click("Confirm restore"); e != nil {
 		t.Fatal(e)
 	}
+	waitStorage(t, a)
+	tt.SetSize(1050, 720)
 	rows, e := l.store.Query(context.Background(), journal.Filter{})
 	if e != nil || len(rows) != 1 || rows[0].Target != "before" || a.settings.confirm {
 		t.Fatal(rows, e, a.settings.notice)
@@ -186,5 +190,17 @@ func TestNavigationRegistry(t *testing.T) {
 	}
 	if len(seen) != len(pages) {
 		t.Fatal("unreachable pages")
+	}
+}
+
+func waitStorage(t *testing.T, a *workspace) {
+	t.Helper()
+	until := time.Now().Add(3 * time.Second)
+	for a.storageBusy() && time.Now().Before(until) {
+		time.Sleep(time.Millisecond)
+		a.collectStorage()
+	}
+	if a.storageBusy() {
+		t.Fatal("storage job did not complete")
 	}
 }

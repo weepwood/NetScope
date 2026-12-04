@@ -1,0 +1,31 @@
+package main
+
+import "github.com/egoist/mygo/ui"
+
+func (a *workspace) navigate(page int) {
+	if page < 0 || page >= len(pages) || a.page == page {
+		return
+	}
+	a.settings.confirm = false
+	a.settings.confirmName = ""
+	a.library.confirmRetention = 0
+	a.library.confirmClear = false
+	a.library.confirmDelete = 0
+	a.network.authorized = false
+	a.page = page
+}
+func (a *workspace) shortcuts(c *ui.Context) {
+	// Do not consume keys needed by native text fields or popup controls.
+	if c.FocusTakesText() {
+		return
+	}
+	if c.Shortcut(0, ui.KeyF6) {
+		a.navigate(1)
+	}
+	if c.Shortcut(0, ui.KeyF7) {
+		a.navigate(10)
+	}
+	if c.Shortcut(0, ui.KeyF8) {
+		a.navigate(14)
+	}
+}

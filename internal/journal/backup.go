@@ -7,9 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -28,6 +31,30 @@ type Snapshot struct {
 func validateTask(t Task) error {
 	if t.ID < 1 || t.ID > 1<<60 || len(t.Name) == 0 || len(t.Name) > 80 || strings.ContainsAny(t.Name, "\r\n\x00") || len(t.Target) == 0 || len(t.Target) > 1024 || strings.ContainsAny(t.Target, "\r\n\x00") || t.Kind != "TCP" && t.Kind != "HTTP" || t.IntervalSec < 30 || t.IntervalSec > 3600 || t.SlowMS < 100 || t.SlowMS > 10000 {
 		return errors.New("invalid monitor definition in backup")
+	}
+	return validateTaskTarget(t)
+}
+func validateTaskTarget(t Task) error {
+	if t.Kind == "TCP" {
+		host, port, e := net.SplitHostPort(t.Target)
+		if e != nil || host == "" || strings.ContainsAny(host, " /?#@\t") {
+			return errors.New("invalid TCP target")
+		}
+		n, e := strconv.Atoi(port)
+		if e != nil || n < 1 || n > 65535 {
+			return errors.New("invalid TCP port")
+		}
+	} else {
+		u, e := url.Parse(t.Target)
+		if e != nil || u == nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(t.Target, "#\r\n\x00") || strings.Contains(u.Host, "%") || strings.HasSuffix(u.Host, ":") {
+			return errors.New("invalid HTTP monitor target")
+		}
+		if p := u.Port(); p != "" {
+			n, e := strconv.Atoi(p)
+			if e != nil || n < 1 || n > 65535 {
+				return errors.New("invalid HTTP port")
+			}
+		}
 	}
 	return nil
 }
@@ -159,7 +186,7 @@ func (s *Store) Backup(ctx context.Context) (string, error) {
 	}
 	path := f.Name()
 	defer os.Remove(path)
-	enc := json.NewEncoder(f)
+	enc := json.NewEncoder(&backupWriter{ctx: ctx, w: f, left: maxBackupBytes})
 	if e = enc.Encode(b); e != nil {
 		f.Close()
 		return "", e
@@ -178,6 +205,9 @@ func (s *Store) Backup(ctx context.Context) (string, error) {
 	}
 	final := strings.TrimSuffix(path, ".tmp") + ".json"
 	// The random temporary filename makes a collision unlikely; Link prevents overwrite.
+	if e = ctx.Err(); e != nil {
+		return "", e
+	}
 	if e = os.Link(path, final); e != nil {
 		return "", e
 	}
@@ -205,6 +235,9 @@ func (s *Store) Backups() ([]string, error) {
 	return names, nil
 }
 func (s *Store) loadBackup(name string) (Snapshot, error) {
+	return s.readBackup(context.Background(), name)
+}
+func (s *Store) readBackup(ctx context.Context, name string) (Snapshot, error) {
 	var b Snapshot
 	if name == "" || filepath.Base(name) != name || !strings.HasPrefix(name, "netscope-") || !strings.HasSuffix(name, ".json") {
 		return b, errors.New("invalid backup selection")
@@ -226,21 +259,22 @@ func (s *Store) loadBackup(name string) (Snapshot, error) {
 		return b, e
 	}
 	defer f.Close()
-	d := json.NewDecoder(io.LimitReader(f, maxBackupBytes+1))
+	d := json.NewDecoder(io.LimitReader(&contextReader{ctx: ctx, r: f}, maxBackupBytes+1))
 	d.DisallowUnknownFields()
-	if e = d.Decode(&b); e != nil {
-		return b, errors.New("invalid backup JSON")
+	if e = decodeSnapshot(d, &b); e != nil {
+		return b, e
 	}
 	if e = d.Decode(new(any)); e != io.EOF {
 		return b, errors.New("unexpected trailing backup data")
 	}
+
 	return b, b.validate()
 }
 
 // Restore replaces known tables transactionally after validating a logical backup.
 // A new pre-restore backup is mandatory. No arbitrary SQL or file replacement.
 func (s *Store) Restore(ctx context.Context, name string) (string, error) {
-	b, e := s.loadBackup(name)
+	b, e := s.readBackup(ctx, name)
 	if e != nil {
 		return "", e
 	}
@@ -283,4 +317,114 @@ func (s *Store) Restore(ctx context.Context, name string) (string, error) {
 		return safety, e
 	}
 	return safety, tx.Commit()
+}
+
+type backupWriter struct {
+	ctx  context.Context
+	w    io.Writer
+	left int64
+}
+
+func (w *backupWriter) Write(p []byte) (int, error) {
+	if e := w.ctx.Err(); e != nil {
+		return 0, e
+	}
+	if int64(len(p)) > w.left {
+		return 0, errors.New("backup exceeds size limit")
+	}
+	n, e := w.w.Write(p)
+	w.left -= int64(n)
+	return n, e
+}
+
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r *contextReader) Read(p []byte) (int, error) {
+	if e := r.ctx.Err(); e != nil {
+		return 0, e
+	}
+	return r.r.Read(p)
+}
+func decodeArray[T any](d *json.Decoder, limit int) ([]T, error) {
+	t, e := d.Token()
+	if e != nil {
+		return nil, e
+	}
+	if t == nil {
+		return nil, nil
+	}
+	if t != json.Delim('[') {
+		return nil, errors.New("invalid backup array")
+	}
+	var out []T
+	for d.More() {
+		if len(out) >= limit {
+			return nil, errors.New("backup array exceeds limit")
+		}
+		var v T
+		if e = d.Decode(&v); e != nil {
+			return nil, e
+		}
+		out = append(out, v)
+	}
+	t, e = d.Token()
+	if e != nil || t != json.Delim(']') {
+		return nil, errors.New("invalid backup array ending")
+	}
+	return out, nil
+}
+func decodeSnapshot(d *json.Decoder, b *Snapshot) error {
+	t, e := d.Token()
+	if e != nil || t != json.Delim('{') {
+		return errors.New("invalid backup object")
+	}
+	seen := map[string]bool{}
+	for d.More() {
+		tok, e := d.Token()
+		if e != nil {
+			return e
+		}
+		key, ok := tok.(string)
+		if !ok || seen[key] {
+			return errors.New("duplicate or invalid backup field")
+		}
+		seen[key] = true
+		switch key {
+		case "Schema":
+			e = d.Decode(&b.Schema)
+		case "Created":
+			e = d.Decode(&b.Created)
+		case "Retention":
+			e = d.Decode(&b.Retention)
+		case "Preferences":
+			var p struct {
+				Language, Theme, ProbeCount, Deadline *int
+				SaveHistory                           *bool
+			}
+			e = d.Decode(&p)
+			if e == nil {
+				if p.Language == nil || p.Theme == nil || p.ProbeCount == nil || p.Deadline == nil || p.SaveHistory == nil {
+					return errors.New("missing preference field")
+				}
+				b.Preferences = Preferences{*p.Language, *p.Theme, *p.ProbeCount, *p.Deadline, *p.SaveHistory}
+			}
+		case "Tasks":
+			b.Tasks, e = decodeArray[Task](d, MaxTasks)
+		case "Records":
+			b.Records, e = decodeArray[Record](d, MaxRecords)
+		default:
+			return errors.New("unknown backup field")
+		}
+		if e != nil {
+			return e
+		}
+	}
+	t, e = d.Token()
+	if e != nil || t != json.Delim('}') || len(seen) != 6 {
+		return errors.New("missing or invalid backup fields")
+	}
+	return nil
 }
