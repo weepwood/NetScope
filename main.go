@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strconv"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -19,10 +20,11 @@ type workspace struct {
 	done            chan diagnostic.Report
 	report          *diagnostic.Report
 	history         []diagnostic.Report
+	tools           toolState
 }
 
 func (a *workspace) start() {
-	if a.running {
+	if a.running || a.tools.busy {
 		return
 	}
 	t, err := diagnostic.Parse(a.target)
@@ -60,7 +62,8 @@ func (a *workspace) collect() {
 }
 func (a *workspace) view(c *ui.Context) {
 	a.collect()
-	if a.running {
+	a.tools.collect()
+	if a.running || a.tools.busy {
 		c.After(100 * time.Millisecond)
 	}
 	t := c.Theme()
@@ -69,29 +72,42 @@ func (a *workspace) view(c *ui.Context) {
 			ui.Text(c, "NetScope").FontSize(23).Bold()
 			ui.Text(c, "Network workspace").FontSize(11).TextColor(t.TextMuted)
 			ui.Box(c).Height(12)
-			for i, label := range []string{"Diagnostics", "Session history", "About"} {
-				if a.page == i {
-					if ui.PrimaryButton(c.Key(label), label).FillWidth().Clicked() {
-						a.page = i
-					}
-				} else {
-					if ui.Button(c.Key(label), label).FillWidth().Clicked() {
-						a.page = i
-					}
+			current := fmt.Sprint(a.page)
+			if ui.Sidebar(c.Key("navigation"), &current, func() {
+				ui.SidebarSection(c, "WORKSPACE", nil, func() {
+					ui.SidebarItem(c, "0", navIcons[0], "Diagnostics")
+					ui.SidebarItem(c, "3", navIcons[3], "Connectivity")
+					ui.SidebarItem(c, "4", navIcons[4], "DNS Inspector")
+				})
+				ui.SidebarSection(c, "LIBRARY", nil, func() {
+					ui.SidebarItem(c, "1", navIcons[1], "Session history")
+					ui.SidebarItem(c, "2", navIcons[2], "About")
+				})
+			}).Grow(1).Changed() {
+				if n, err := strconv.Atoi(current); err == nil && n >= 0 && n < 5 {
+					a.page = n
 				}
 			}
-			ui.Spacer(c)
 			ui.Text(c, "LOCAL ONLY").FontSize(10).Bold().TextColor(t.TextMuted)
-			ui.Text(c, "Direct connection · v0.1.0").FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, "Direct connection · v0.2.0").FontSize(11).TextColor(t.TextMuted)
 			if a.running {
 				ui.Text(c, "Diagnostic running").FontSize(11).TextColor(t.Accent)
+				if a.page != 0 && ui.Button(c, "Cancel diagnostic").Clicked() {
+					a.cancel()
+				}
+			}
+			if a.tools.busy {
+				ui.Text(c, "Probe task running").FontSize(11).TextColor(t.Accent)
+				if a.page != a.tools.job && ui.Button(c, "Cancel task").Disabled(a.tools.canceling).Clicked() {
+					a.tools.stop()
+				}
 			}
 		})
 		ui.Column(c.Key("main")).Grow(1).MinWidth(0).Gap(0).Children(func() {
 			ui.Row(c).Padding(20, 24).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 				ui.Column(c).Grow(1).Gap(4).Children(func() {
-					ui.Text(c, []string{"Connection diagnostics", "Session history", "About NetScope"}[a.page]).FontSize(22).Bold()
-					ui.Text(c, []string{"Inspect a real connection, layer by layer.", "Recent runs stay in memory on this device.", "A local-first native network toolkit."}[a.page]).FontSize(12).TextColor(t.TextMuted)
+					ui.Text(c, []string{"Connection diagnostics", "Session history", "About NetScope", "Connectivity", "DNS Inspector"}[a.page]).FontSize(22).Bold()
+					ui.Text(c, []string{"Inspect a real connection, layer by layer.", "Recent runs stay in memory on this device.", "A local-first native network toolkit.", "Measure TCP and ICMP latency, including IPv4 / IPv6.", "Compare system and explicit DNS resolvers."}[a.page]).FontSize(12).TextColor(t.TextMuted)
 				})
 			})
 			switch a.page {
@@ -99,11 +115,15 @@ func (a *workspace) view(c *ui.Context) {
 				a.diagnostics(c)
 			case 1:
 				a.historyView(c)
+			case 3:
+				a.connectivity(c)
+			case 4:
+				a.dnsView(c)
 			case 2:
 				ui.Scroll(c).Grow(1).Padding(24).Gap(16).Children(func() {
-					ui.Text(c, "NetScope 0.1.0 · MyGo Native UI").FontSize(18).Bold()
+					ui.Text(c, "NetScope 0.2.0 · MyGo Native UI").FontSize(18).Bold()
 					ui.Text(c, "DNS, TCP, TLS and HTTP/1.1 are measured on a direct connection. TLS certificates are verified. No redirect or response body is fetched; any valid HTTP status proves a response, not application health.")
-					ui.Text(c, "No proxy, system settings changes, background tracking, telemetry or persistent history in this version. A run has a 15-second total deadline and can be canceled.")
+					ui.Text(c, "No proxy, system settings changes, background tracking, telemetry or persistent history in this version. A connection diagnostic has a 15-second deadline; repeated probes have per-attempt deadlines. ICMP uses system ping on macOS/Linux.")
 					ui.Text(c, "Use only endpoints you are authorized to test. Avoid URLs containing sensitive path or query values.")
 				})
 			}
@@ -116,22 +136,22 @@ func (a *workspace) diagnostics(c *ui.Context) {
 		ui.Column(c).Padding(16).Gap(12).Radius(10).Background(t.Surface).Border(1, t.Border).Children(func() {
 			ui.Text(c, "TARGET").FontSize(11).Bold().TextColor(t.TextMuted)
 			ui.Row(c).Gap(10).Children(func() {
-				submit := ui.TextInput(c.Key("target"), &a.target).Label("Target URL").Placeholder("example.com or https://host:443").MaxLength(4096).Grow(1).Disabled(a.running).Submitted()
+				submit := ui.TextInput(c.Key("target"), &a.target).Label("Target URL").Placeholder("example.com or https://host:443").MaxLength(4096).Grow(1).Disabled(a.running || a.tools.busy).Submitted()
 				if a.running {
 					if ui.Button(c.Key("cancel"), "Cancel").Clicked() {
 						a.cancel()
 						a.message = "Canceling…"
 					}
 				} else {
-					clicked := ui.PrimaryButton(c.Key("run"), "Run diagnostic").Clicked()
-					if clicked || submit {
+					clicked := ui.PrimaryButton(c.Key("run"), "Run diagnostic").Disabled(a.tools.busy).Clicked()
+					if clicked || (submit && !a.tools.busy) {
 						a.start()
 					}
 				}
 			})
 			ui.Row(c).Gap(12).Children(func() {
 				ui.Text(c, "Address family").FontSize(12).TextColor(t.TextMuted)
-				ui.Segmented(c.Key("family"), &a.family, "Auto", "IPv4", "IPv6").Label("Address family").Disabled(a.running)
+				ui.Segmented(c.Key("family"), &a.family, "Auto", "IPv4", "IPv6").Label("Address family").Disabled(a.running || a.tools.busy)
 				ui.Spacer(c)
 				ui.Text(c, "15 s timeout").FontSize(11).TextColor(t.TextMuted)
 			})
@@ -235,7 +255,7 @@ func (a *workspace) historyView(c *ui.Context) {
 func main() {
 	app := mygo.App
 	app.SetName("NetScope")
-	state := &workspace{target: "example.com"}
+	state := &workspace{target: "example.com", tools: toolState{host: "example.com", port: "443", dnsHost: "example.com"}}
 	app.WhenReady(func() {
 		app.SetMenu(mygo.NewMenu([]*mygo.MenuItem{{Role: mygo.RoleAppMenu}, {Role: mygo.RoleEditMenu}, {Role: mygo.RoleWindowMenu}}))
 		mygo.NewWindow(mygo.WindowOptions{Title: "NetScope", Width: 1050, Height: 720, MinWidth: 800, MinHeight: 560, Content: ui.View(state.view)})
@@ -243,6 +263,7 @@ func main() {
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
 	}
+	state.tools.stop()
 	if state.cancel != nil {
 		state.cancel()
 	}

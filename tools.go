@@ -1,0 +1,432 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"netscope/internal/probe"
+)
+
+type toolEvent struct {
+	sample   *probe.Sample
+	dns      *probe.DNSResult
+	finished bool
+	err      error
+}
+type toolState struct {
+	host, port, dnsHost, resolvers  string
+	mode, family, count, recordType int
+	busy, canceling                 bool
+	job                             int // 3 connectivity; 4 DNS
+	cancel                          context.CancelFunc
+	events                          chan toolEvent
+	samples                         []probe.Sample
+	records                         []probe.DNSResult
+	config                          probe.Config
+	query                           string
+	message                         string
+}
+
+func (s *toolState) begin(job int) (context.Context, context.CancelFunc, chan toolEvent) {
+	ctx, cancel := context.WithCancel(context.Background())
+	s.busy = true
+	s.canceling = false
+	s.cancel = cancel
+	s.job = job
+	s.message = ""
+	s.events = make(chan toolEvent, 128)
+	return ctx, cancel, s.events
+}
+func (s *toolState) stop() {
+	if s.busy && !s.canceling {
+		s.canceling = true
+		s.cancel()
+	}
+}
+func (s *toolState) collect() {
+	if !s.busy {
+		return
+	}
+	for {
+		select {
+		case e := <-s.events:
+			if e.sample != nil {
+				s.samples = append(s.samples, *e.sample)
+			}
+			if e.dns != nil {
+				s.records = append(s.records, *e.dns)
+			}
+			if e.finished {
+				s.busy = false
+				s.canceling = false
+				s.cancel = nil
+				s.events = nil
+				if e.err != nil {
+					s.message = e.err.Error()
+				} else {
+					s.message = "Run completed"
+				}
+				return
+			}
+		default:
+			return
+		}
+	}
+}
+func (s *toolState) startProbe() {
+	if s.busy {
+		return
+	}
+	s.job = 3
+	port, e := strconv.Atoi(strings.TrimSpace(s.port))
+	kind := []probe.Kind{probe.TCP, probe.ICMP}[s.mode]
+	if e != nil && kind == probe.TCP {
+		s.message = "Enter a valid TCP port"
+		return
+	}
+	host, e := probe.Host(s.host)
+	if e != nil {
+		s.message = e.Error()
+		return
+	}
+	cfg := probe.Config{Host: host, Port: port, Kind: kind, Family: []probe.Family{probe.Auto, probe.V4, probe.V6, probe.Both}[s.family], Count: []int{5, 10, 20}[s.count], Interval: 300 * time.Millisecond, Timeout: 2500 * time.Millisecond}
+	if e = cfg.Validate(); e != nil {
+		s.message = e.Error()
+		return
+	}
+	s.samples = nil
+	s.config = cfg
+	ctx, cancel, ch := s.begin(3)
+	go func() {
+		defer cancel()
+		e := probe.Run(ctx, cfg, func(v probe.Sample) { ch <- toolEvent{sample: &v} })
+		ch <- toolEvent{finished: true, err: e}
+	}()
+}
+func (s *toolState) startDNS() {
+	if s.busy {
+		return
+	}
+	s.job = 4
+	host, e := probe.Host(s.dnsHost)
+	if e != nil {
+		s.message = e.Error()
+		return
+	}
+	if net.ParseIP(host) != nil {
+		s.message = "DNS requires a hostname"
+		return
+	}
+	servers := []string{""}
+	seen := map[string]bool{}
+	if strings.TrimSpace(s.resolvers) != "" {
+		for _, raw := range strings.Split(s.resolvers, ",") {
+			server, e := probe.Resolver(raw)
+			if e != nil || server == "" {
+				s.message = "Use up to two comma-separated IP resolvers"
+				return
+			}
+			if !seen[server] {
+				seen[server] = true
+				servers = append(servers, server)
+			}
+		}
+	}
+	if len(servers) > 3 {
+		s.message = "Use up to two additional resolvers"
+		return
+	}
+	kinds := []string{"A", "AAAA", "CNAME"}
+	if s.recordType > 0 {
+		kinds = []string{kinds[s.recordType-1]}
+	}
+	s.records = nil
+	s.query = host
+	ctx, cancel, ch := s.begin(4)
+	go func() {
+		defer cancel()
+		for _, kind := range kinds {
+			for _, server := range servers {
+				if ctx.Err() != nil {
+					ch <- toolEvent{finished: true, err: ctx.Err()}
+					return
+				}
+				r := probe.Lookup(ctx, host, server, kind)
+				ch <- toolEvent{dns: &r}
+			}
+		}
+		ch <- toolEvent{finished: true, err: ctx.Err()}
+	}()
+}
+func (a *workspace) connectivity(c *ui.Context) {
+	s := &a.tools
+	t := c.Theme()
+	locked := a.running || s.busy
+	ui.Scroll(c.Key("probe-scroll")).Grow(1).Padding(22).Gap(16).Children(func() {
+		ui.Column(c).Background(t.Surface).Radius(10).Border(1, t.Border).Padding(14).Gap(10).Children(func() {
+			ui.Row(c).Gap(10).Children(func() {
+				ui.Segmented(c.Key("kind"), &s.mode, "TCP Ping", "ICMP Ping").Label("Probe type").Disabled(locked)
+				ui.Spacer(c)
+				ui.Text(c, "Direct · 2.5 s deadline").FontSize(11).TextColor(t.TextMuted)
+			})
+			ui.Row(c).Gap(8).Children(func() {
+				submit := ui.TextInput(c.Key("host"), &s.host).Label("Probe host").Placeholder("Hostname or IP").Grow(1).MaxLength(253).Disabled(locked).Submitted()
+				if s.mode == 0 {
+					ui.TextInput(c.Key("port"), &s.port).Label("TCP port").Placeholder("443").Width(70).MaxLength(5).Disabled(locked)
+				}
+				if s.busy && s.job == 3 {
+					if ui.Button(c, "Cancel probe").Disabled(s.canceling).Clicked() {
+						s.stop()
+					}
+				} else if ui.PrimaryButton(c, "Start probe").Disabled(locked).Clicked() || submit && !locked {
+					s.startProbe()
+				}
+			})
+			ui.Row(c).Gap(12).Wrap().Children(func() {
+				ui.Row(c).Gap(8).Shrink(0).Children(func() {
+					ui.Text(c, "Address family").FontSize(11).TextColor(t.TextMuted)
+					ui.Segmented(c.Key("family"), &s.family, "Auto", "IPv4", "IPv6", "Compare").Label("Probe family").Disabled(locked)
+				})
+				ui.Row(c).Gap(8).Shrink(0).Children(func() {
+					ui.Text(c, "Samples / family").FontSize(11).TextColor(t.TextMuted)
+					ui.Segmented(c.Key("count"), &s.count, "5", "10", "20").Label("Sample count").Disabled(locked)
+				})
+			})
+			ui.Text(c, "One resolved address per family; comparison alternates IPv4 and IPv6. No privilege escalation.").FontSize(11).TextColor(t.TextMuted)
+			if s.job == 3 && s.busy {
+				ui.Text(c, map[bool]string{true: "Canceling…", false: "Collecting samples…"}[s.canceling]).FontSize(12).TextColor(t.Accent)
+			}
+			if s.message != "" && s.job == 3 {
+				ui.Text(c, s.message).FontSize(12).TextColor(t.TextMuted)
+			}
+		})
+		if len(s.samples) == 0 {
+			ui.Column(c).Padding(24).Gap(6).Radius(10).Border(1, t.Border).Children(func() {
+				ui.Text(c, "Latency measurements").FontSize(17).Bold()
+				ui.Text(c, "Run a probe to see individual observations, percentiles and variation. TCP failure is not ICMP packet loss.").FontSize(12).TextColor(t.TextMuted)
+			})
+			return
+		}
+		ui.Row(c).Children(func() {
+			target := s.config.Host
+			if s.config.Kind == probe.TCP && s.config.Port > 0 {
+				target = net.JoinHostPort(target, strconv.Itoa(s.config.Port))
+			}
+			ui.Textf(c, "%s · %s", s.config.Kind, target).FontSize(16).Bold()
+			ui.Spacer(c)
+			ui.Textf(c, "%d observations", len(s.samples)).FontSize(11).TextColor(t.TextMuted)
+		})
+		a.latencyChart(c, s.samples, s.config.Count)
+		for _, family := range []probe.Family{probe.V4, probe.V6, probe.Auto} {
+			group := []probe.Sample{}
+			for _, sample := range s.samples {
+				if sample.Family == family {
+					group = append(group, sample)
+				}
+			}
+			if len(group) > 0 {
+				a.sampleSummary(c, family, group, s.config.Kind)
+			}
+		}
+		ui.Text(c, "Samples").FontSize(16).Bold()
+		ui.Column(c).Background(t.Surface).Border(1, t.Border).Radius(9).Children(func() {
+			for i, v := range s.samples {
+				if i > 0 {
+					ui.Divider(c.Key(fmt.Sprintf("sample-divider-%d", i)))
+				}
+				ui.Row(c.Key(fmt.Sprintf("sample-%d", i))).Padding(9, 12).Gap(10).Children(func() {
+					index := "—"
+					if v.Index > 0 {
+						index = fmt.Sprintf("%02d", v.Index)
+					}
+					ui.Text(c, index).Width(25).FontSize(11).TextColor(t.TextMuted)
+					ui.Text(c, string(v.Family)).Width(37).FontSize(11)
+					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Text(c, v.Address).FontSize(12).SingleLine()
+						ui.Text(c, v.Detail).FontSize(10).TextColor(t.TextMuted)
+					})
+					ui.Text(c, string(v.Status)).Width(79).FontSize(11).Bold()
+					val := "—"
+					if v.Status == probe.OK && v.RTTValid {
+						val = ms(v.RTT)
+					}
+					ui.Text(c, val).Width(80).FontSize(11).FontFeatures("tnum")
+				})
+			}
+		})
+	})
+}
+func ms(d time.Duration) string { return fmt.Sprintf("%.2f ms", float64(d)/float64(time.Millisecond)) }
+func (a *workspace) sampleSummary(c *ui.Context, f probe.Family, samples []probe.Sample, kind probe.Kind) {
+	t := c.Theme()
+	stats := probe.Summarize(samples)
+	ui.Column(c.Key(string(f))).Padding(12).Gap(8).Background(t.Surface).Border(1, t.Border).Radius(9).Children(func() {
+		ui.Row(c).Children(func() {
+			ui.Text(c, string(f)).Bold()
+			ui.Spacer(c)
+			ui.Textf(c, "%d succeeded / %d attempted", stats.Success, stats.Attempted).FontSize(11).TextColor(t.TextMuted)
+		})
+		if stats.Attempted > 0 {
+			rate := 100 * float64(stats.Failures) / float64(stats.Attempted)
+			label := "TCP connection failure"
+			if kind == probe.ICMP {
+				label = "ICMP unsuccessful probes"
+			}
+			ui.Textf(c, "%s: %.1f%% · %d excluded", label, rate, stats.Excluded).FontSize(12)
+		} else {
+			ui.Textf(c, "No completed attempts · %d excluded", stats.Excluded).FontSize(12).TextColor(t.TextMuted)
+		}
+		if kind == probe.ICMP {
+			if stats.EchoSent > 0 {
+				loss := 100 * float64(stats.EchoSent-stats.EchoReceived) / float64(stats.EchoSent)
+				ui.Textf(c, "Echo loss: %.1f%% (%d/%d confirmed sent) · %d unconfirmed attempts", loss, stats.EchoSent-stats.EchoReceived, stats.EchoSent, stats.EchoUnknown).FontSize(12)
+			} else {
+				ui.Text(c, "Echo loss: — (no confirmed transmission)").FontSize(12).TextColor(t.TextMuted)
+			}
+		}
+		if stats.HasRTT {
+			ui.Row(c).Gap(12).Wrap().Children(func() {
+				for _, m := range []struct {
+					label string
+					value time.Duration
+				}{{"MIN", stats.Min}, {"MEAN", stats.Mean}, {"MAX", stats.Max}, {"P50", stats.P50}, {"P95", stats.P95}, {"P99", stats.P99}} {
+					ui.Column(c.Key(m.label)).Grow(1).MinWidth(65).Gap(3).Children(func() {
+						ui.Text(c, m.label).FontSize(10).TextColor(t.TextMuted)
+						ui.Text(c, ms(m.value)).FontSize(13).Bold().FontFeatures("tnum")
+					})
+				}
+			})
+		}
+		jitter := "—"
+		if stats.HasJitter {
+			jitter = ms(stats.Jitter)
+		}
+		ui.Text(c, "Jitter (mean adjacent measured RTT difference): "+jitter).FontSize(11).TextColor(t.TextMuted)
+		ui.Text(c, "Percentiles use nearest rank; small samples make P95/P99 coarse.").FontSize(10).TextColor(t.TextMuted)
+	})
+}
+func (a *workspace) latencyChart(c *ui.Context, samples []probe.Sample, count int) {
+	t := c.Theme()
+	data := append([]probe.Sample(nil), samples...)
+	top := time.Millisecond
+	for _, v := range data {
+		if v.Status == probe.OK && v.RTTValid && v.RTT > top {
+			top = v.RTT
+		}
+	}
+	accent, alt, border, muted := t.Accent, ui.Hex("#B07AD6"), t.Border, t.TextMuted
+	ui.Column(c).Padding(12).Gap(7).Background(t.Surface).Border(1, t.Border).Radius(9).Children(func() {
+		ui.Row(c).Gap(8).Children(func() {
+			ui.Text(c, "Latency by sample").Bold()
+			ui.Spacer(c)
+			ui.Text(c, "● IPv4").FontSize(11).TextColor(accent)
+			ui.Text(c, "● IPv6").FontSize(11).TextColor(alt)
+		})
+		ui.Textf(c, "Shared scale 0 – %s · gaps = unsuccessful / missing", ms(top)).FontSize(11).TextColor(muted)
+		ui.Box(c).Height(116).Draw(func(p *ui.Painter, r ui.Rect) {
+			x0, y0 := r.X+56, r.Y+9
+			w, h := r.W-64, r.H-18
+			if w <= 0 || h <= 0 {
+				return
+			}
+			for i := 0; i <= 4; i++ {
+				y := y0 + h*float32(i)/4
+				p.Line(x0, y, x0+w, y, 1, border)
+				if i%2 == 0 {
+					label := ui.Span{Text: fmt.Sprintf("%.1f", float64(top)*float64(4-i)/4/float64(time.Millisecond)), Size: 10, Color: muted}
+					p.RichText(r.X, y-6, 0, label)
+				}
+			}
+			for _, family := range []probe.Family{probe.V4, probe.V6} {
+				color := accent
+				if family == probe.V6 {
+					color = alt
+				}
+				prev := 0
+				var px, py float32
+				for _, v := range data {
+					if v.Family != family {
+						continue
+					}
+					if v.Status != probe.OK || !v.RTTValid || v.Index < 1 {
+						prev = 0
+						continue
+					}
+					x := x0 + w*float32(v.Index-1)/float32(max(1, count-1))
+					y := y0 + h*(1-float32(float64(v.RTT)/float64(top)))
+					if prev == v.Index-1 && prev > 0 {
+						path := (&ui.Path{}).MoveTo(px, py).LineTo(x, y)
+						p.StrokePath(path, 1.7, color)
+					}
+					p.FillPath((&ui.Path{}).Circle(x, y, 2.8), color)
+					prev, px, py = v.Index, x, y
+				}
+			}
+		})
+		ui.Row(c).Children(func() {
+			ui.Text(c, "Sample 1").FontSize(10).TextColor(muted)
+			ui.Spacer(c)
+			ui.Textf(c, "%d", count).FontSize(10).TextColor(muted)
+		})
+	})
+}
+func (a *workspace) dnsView(c *ui.Context) {
+	s := &a.tools
+	t := c.Theme()
+	locked := a.running || s.busy
+	ui.Scroll(c.Key("dns-scroll")).Grow(1).Padding(22).Gap(16).Children(func() {
+		ui.Column(c).Background(t.Surface).Border(1, t.Border).Radius(10).Padding(14).Gap(10).Children(func() {
+			ui.Text(c, "HOSTNAME").FontSize(11).Bold().TextColor(t.TextMuted)
+			ui.Row(c).Gap(8).Children(func() {
+				submit := ui.TextInput(c.Key("dns-host"), &s.dnsHost).Label("DNS hostname").Placeholder("example.com").Grow(1).Disabled(locked).MaxLength(253).Submitted()
+				if s.busy && s.job == 4 {
+					if ui.Button(c, "Cancel lookup").Disabled(s.canceling).Clicked() {
+						s.stop()
+					}
+				} else if ui.PrimaryButton(c, "Run lookup").Disabled(locked).Clicked() || submit && !locked {
+					s.startDNS()
+				}
+			})
+			ui.Text(c, "ADDITIONAL RESOLVERS (optional)").FontSize(11).Bold().TextColor(t.TextMuted)
+			ui.TextInput(c.Key("resolvers"), &s.resolvers).Label("DNS resolvers").Placeholder("1.1.1.1, 8.8.8.8").MaxLength(128).Disabled(locked)
+			ui.Row(c).Gap(10).Children(func() {
+				ui.Segmented(c.Key("types"), &s.recordType, "All", "A", "AAAA", "CNAME").Label("Record type").Disabled(locked)
+				ui.Spacer(c)
+				ui.Text(c, "4 s / query").FontSize(11).TextColor(t.TextMuted)
+			})
+			ui.Text(c, "System lookup may use hosts files, search domains and caches. Explicit servers receive plain DNS queries for the exact name; truncated replies use TCP.").FontSize(11).TextColor(t.TextMuted)
+			if s.busy && s.job == 4 {
+				ui.Text(c, map[bool]string{true: "Canceling…", false: "Querying resolvers…"}[s.canceling]).FontSize(12).TextColor(t.Accent)
+			}
+			if s.message != "" && s.job == 4 {
+				ui.Text(c, s.message).FontSize(12).TextColor(t.TextMuted)
+			}
+		})
+		if len(s.records) == 0 {
+			ui.Text(c, "No DNS results yet").TextColor(t.TextMuted)
+			return
+		}
+		ui.Text(c, s.query).FontSize(17).Bold()
+		for i, r := range s.records {
+			ui.Column(c.Key(fmt.Sprintf("dns-%d", i))).Background(t.Surface).Border(1, t.Border).Radius(8).Padding(12).Gap(6).Children(func() {
+				ui.Row(c).Gap(10).Children(func() {
+					ui.Text(c, r.Type).Width(54).Bold()
+					ui.Text(c, r.Resolver).Grow(1).FontSize(12)
+					ui.Text(c, r.State).FontSize(12).Bold()
+					ui.Text(c, ms(r.Duration)).FontSize(12).FontFeatures("tnum").Width(86)
+				})
+				for _, record := range r.Records {
+					ui.Text(c, record).Font("monospace").FontSize(12)
+				}
+				if r.Detail != "" {
+					ui.Text(c, r.Detail).FontSize(11).TextColor(t.TextMuted)
+				}
+			})
+		}
+	})
+}

@@ -11,3 +11,12 @@
 - 未执行公网性能测试、Windows/Linux 实机测试、签名、打包、远程推送或发布。
 
 复验：PATH="$PWD/.tools/go/bin:$PATH" go test ./...；NETSCOPE_CAPTURE="$PWD/build/qa" go test -count=1 ./...。
+
+## P1 验收 · v0.2.0
+
+- 26 个顶层测试通过（P0 8 项诊断测试 + 5 项 Native UI 测试 + 13 项探针/DNS 测试），另有 ICMP IPv4、IPv6 两个子测试通过，无跳过。
+- 真实本地 TCP IPv4/IPv6 双栈交替采样、本地 IPv4/IPv6 ICMP Echo 及系统 localhost 查询；测试 DNS 服务使用实际 UDP/TCP socket 验证记录类型、截断回退、错误 ID、NXDOMAIN、别名及无关记录过滤、取消和超时。
+- Native UI 入口/表单校验、跨页取消、历史导航、DNS 查询、图表/主题与 800×560 窄窗口通过；离屏截图目录 build/qa（p1-connectivity-light、dark、narrow；p1-dns-light、dark）。图表使用固定夹具，不是公网测量。
+- go test -count=1 ./...、go vet ./...、go test -race ./...、go build -o netscope . 均通过。macOS ARM64 本地开发产物。
+- 不进行公网基准测试、Windows/Linux 实机或签名打包；未完成真实窗口的逐项人工交互测试。Linux ICMP 代码未实测；Windows ICMP 明确返回 Unavailable。
+- 未推送、未发布、不创建远程仓库。

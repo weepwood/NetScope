@@ -1,7 +1,7 @@
 # NetScope
 
 本地优先的网络诊断工作台。MyGo v0.11.1 / Go 1.27.3+，首版纯 Native UI。
-当前为开发版本，不发布、不推送。
+当前为开发版本 v0.2.0，不发布、不推送。
 
 ## 开发
 
@@ -16,7 +16,7 @@ go build -o netscope .
 # 或 go tool mygo dev
 ```
 
-## 首版范围
+## P0 连接诊断
 
 - HTTP(S) 目标，自动 / IPv4 / IPv6；显式用户触发，取消、15 秒总超时。
 - DNS、TCP、TLS、HTTP/1.1 分层诊断，真实网络测量，证书校验。
@@ -25,3 +25,12 @@ go build -o netscope .
 - 原生主题、窗口布局、键盘输入。当前默认英文 UI，中文本地化列入后续。
 
 产品与技术方案见 [docs/PRODUCT.md](docs/PRODUCT.md)。
+
+## P1 基础网络工具
+
+- Connectivity：TCP Ping / ICMP Ping、IPv4 / IPv6 / Compare、5/10/20 次重复采样、实时 Native 曲线、失败率/确认的 Echo 丢包率、P50/P95/P99 和相邻 RTT 变化。
+- DNS Inspector：系统与最多两个指定 DNS 解析器对照、A/AAAA/CNAME、TTL（指定 DNS）、UDP 截断后的 TCP 回退。
+- 当前 ICMP macOS 双栈已验证，Linux 适配待实机验证，Windows 暂不支持 ICMP（显示 Unavailable）。
+- P1 结果在内存中，各页保留最近一次运行；P0 会话历史保持原语义。
+
+详见 [P1 设计与边界](docs/P1.md) 及 [验收](docs/QA.md)。
