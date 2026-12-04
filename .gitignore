@@ -1,0 +1,6 @@
+.tools/
+.mygo/
+build/
+dist/
+.DS_Store
+/netscope
