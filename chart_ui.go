@@ -76,3 +76,51 @@ func axisValue(value, top float64) string {
 	}
 	return fmt.Sprintf("%.*f", digits, value)
 }
+
+// A viewport changes only what is shown, never the original measurements.
+// Pan is the normalized offset through the available travel range.
+type chartWindow struct {
+	zoom int
+	pan  float64
+}
+
+func (v *chartWindow) reset() { *v = chartWindow{} }
+func (v chartWindow) bounds() (float64, float64) {
+	z := []float64{1, .5, .25}[selectedIndex(v.zoom, 3)]
+	pan := v.pan
+	if math.IsNaN(pan) || math.IsInf(pan, 0) {
+		pan = 0
+	}
+	lo := max(0, min(1, pan)) * (1 - z)
+	return lo, lo + z
+}
+func (v chartWindow) project(x float64) (float64, bool) {
+	lo, hi := v.bounds()
+	if x < lo-1e-10 || x > hi+1e-10 || math.IsNaN(x) {
+		return 0, false
+	}
+	return max(0, min(1, (x-lo)/(hi-lo))), true
+}
+func (a *workspace) chartWindowControls(c *ui.Context, key string, v *chartWindow) {
+	t := c.Theme()
+	ui.Row(c.Key(key)).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+		ui.Text(c, a.tr("View range")).FontSize(11).TextColor(t.TextMuted)
+		if ui.Segmented(c.Key("zoom"), &v.zoom, a.tr("Full"), "2×", "4×").Label(a.tr("View range")).Changed() {
+			if v.zoom == 0 {
+				v.pan = 0
+			}
+		}
+		ui.Spacer(c)
+		if ui.Button(c, a.tr("Reset view")).Disabled(v.zoom == 0).Clicked() {
+			v.reset()
+		}
+	})
+	if v.zoom > 0 {
+		ui.Row(c.Key(key + "-pan")).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, a.tr("Pan")).FontSize(11).TextColor(t.TextMuted)
+			ui.Slider(c.Key("pan-slider"), &v.pan, 0, 1).Label(a.tr("Pan chart")).Step(.01).Grow(1)
+			lo, hi := v.bounds()
+			ui.Textf(c, "%.0f–%.0f%%", lo*100, hi*100).Width(75).FontSize(10).FontFeatures("tnum")
+		})
+	}
+}

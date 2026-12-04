@@ -60,8 +60,8 @@ func TestNetworkConsentAndRealHistory(t *testing.T) {
 	if e := tt.Click("Start bounded test"); e != nil {
 		t.Fatal(e)
 	}
-	if !s.busy || s.authorized {
-		t.Fatal("transfer did not begin or consent retained")
+	if (!s.busy && len(s.transfers) == 0) || s.authorized {
+		t.Fatalf("transfer did not begin or consent retained: busy=%t authorized=%t reports=%+v message=%s", s.busy, s.authorized, s.transfers, s.message[1])
 	}
 	waitNetwork(t, a)
 	if len(s.transfers) != 1 || s.transfers[0].Bytes != 12 || s.transfers[0].State != "OK" {

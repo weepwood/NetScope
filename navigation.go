@@ -16,6 +16,13 @@ func (a *workspace) navigate(page int) {
 }
 func (a *workspace) shortcuts(c *ui.Context) {
 	// Do not consume keys needed by native text fields or popup controls.
+	if a.commands.open {
+		return
+	}
+	if c.Shortcut(ui.Cmd, ui.KeyK) {
+		a.openCommands()
+		return
+	}
 	if c.FocusTakesText() {
 		return
 	}

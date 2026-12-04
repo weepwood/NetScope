@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"netscope/internal/protocol"
 )
@@ -125,7 +124,9 @@ func (s *advancedState) collect() {
 					s.onReport(s.page, *e.report)
 				}
 				v.reports = append(v.reports, *e.report)
-				v.selected = len(v.reports) - 1
+				if len(v.reports) == 1 {
+					v.selected = 0
+				}
 			}
 			if e.live != nil {
 				v.live = append(v.live, *e.live)
@@ -256,11 +257,12 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 			}
 			return
 		}
+		v.selected = selectedIndex(v.selected, len(v.reports))
 		ui.Row(c).Gap(8).Children(func() {
 			ui.Text(c, a.tr("Observations")).FontSize(16).Bold()
 			ui.Spacer(c)
 			if ui.Button(c, a.tr("Copy selected report")).Clicked() {
-				mygo.Clipboard.WriteText(v.reports[v.selected].Text())
+				a.copyText(c, v.reports[v.selected].Text())
 			}
 		})
 		ui.Column(c).Background(t.Surface).Border(1, t.Border).Radius(cardRadius).Children(func() {
@@ -268,7 +270,11 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 				if i > 0 {
 					ui.Divider(c.Key(fmt.Sprintf("obs-div-%d", i)))
 				}
-				ui.Row(c.Key(fmt.Sprintf("obs-%d", i))).Padding(10, 12).Gap(8).Children(func() {
+				row := ui.Row(c.Key(fmt.Sprintf("obs-%d", i))).Padding(10, 12).Gap(8)
+				if v.selected == i {
+					row.Background(t.Accent.Alpha(.08))
+				}
+				row.Children(func() {
 					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 						ui.Textf(c, a.tr("%s · request %d"), r.Route, r.Request).Bold().FontSize(12).SingleLine()
 						ui.Textf(c, a.tr("%s · %s"), a.tr(r.State), r.HTTPVersion).FontSize(11).TextColor(t.TextMuted)

@@ -22,6 +22,8 @@ func workspaceTheme(base *ui.Theme, mode int) *ui.Theme {
 	if t.Dark {
 		t.Background = ui.Hex("#181A1F")
 		t.Surface = ui.Hex("#22252B")
+		t.SurfaceHover = ui.Hex("#2D313A")
+		t.SurfacePressed = ui.Hex("#383F4C")
 		t.Border = ui.Hex("#373C46")
 		t.TextMuted = ui.Hex("#ABB2BF")
 		t.Success = ui.Hex("#66C69A")
@@ -30,6 +32,8 @@ func workspaceTheme(base *ui.Theme, mode int) *ui.Theme {
 	} else {
 		t.Background = ui.Hex("#FAFAFB")
 		t.Surface = ui.Hex("#F2F3F5")
+		t.SurfaceHover = ui.Hex("#E8EBEF")
+		t.SurfacePressed = ui.Hex("#DEE4ED")
 		t.Border = ui.Hex("#DCE0E5")
 		t.TextMuted = ui.Hex("#5F6875")
 		t.Success = ui.Hex("#176A47")

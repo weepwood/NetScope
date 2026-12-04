@@ -40,6 +40,7 @@ type networkState struct {
 	points                              map[string][]network.Point
 	labels                              []string
 	speedRoute, speedIndex              int
+	speedWindow                         chartWindow
 	ipEndpoint                          string
 	ip                                  *network.IPReport
 	local                               []network.Address
@@ -103,6 +104,7 @@ func (s *networkState) start(page int) {
 		s.labels = nil
 		s.speedRoute = 0
 		s.speedIndex = 0
+		s.speedWindow.reset()
 		ctx, cancel, ch := s.begin(page)
 		go func() {
 			defer cancel()
@@ -315,7 +317,7 @@ func (a *workspace) routeView(c *ui.Context) {
 				}
 			})
 			if s.routeDetail == round.Number {
-				ui.Column(c.Key(fmt.Sprintf("round-detail-%d", round.Number))).Padding(10).Gap(5).Border(1, t.Border).Radius(8).Children(func() {
+				a.detailPanel(c, fmt.Sprintf("round-detail-%d", round.Number), func() {
 					for _, h := range round.Hops {
 						addr := strings.Join(h.Addresses, ", ")
 						if addr == "" {
@@ -342,10 +344,14 @@ func (a *workspace) transferView(c *ui.Context) {
 	ui.Scroll(c.Key("transfer-scroll")).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
 		ui.Column(c).Padding(14).Gap(10).Background(t.Surface).Border(1, t.Border).Radius(cardRadius).Children(func() {
 			ui.Segmented(c.Key("transfer-mode"), &s.mode, a.tr("Download"), a.tr("Upload"), a.tr("Stability")).Disabled(locked)
-			ui.Text(c, a.tr("Authorized endpoint")).FontSize(11).Bold().TextColor(t.TextMuted)
-			ui.TextInput(c.Key("transfer-target"), &s.target).Label(a.tr("Authorized endpoint")).Placeholder(a.tr("https://your-server/test")).MaxLength(2048).Disabled(locked)
-			ui.Text(c, a.tr("Optional proxy")).FontSize(11).Bold().TextColor(t.TextMuted)
-			ui.TextInput(c.Key("transfer-proxy"), &s.proxy).Label(a.tr("Optional proxy")).Placeholder(a.tr("http:// or socks5:// host:port (no credentials)")).MaxLength(256).Disabled(locked)
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Text(c, a.tr("Authorized endpoint")).Width(108).FontSize(11).TextColor(t.TextMuted)
+				ui.TextInput(c.Key("transfer-target"), &s.target).Label(a.tr("Authorized endpoint")).Placeholder(a.tr("https://your-server/test")).MaxLength(2048).Grow(1).MinWidth(0).Disabled(locked)
+			})
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Text(c, a.tr("Optional proxy")).Width(108).FontSize(11).TextColor(t.TextMuted)
+				ui.TextInput(c.Key("transfer-proxy"), &s.proxy).Label(a.tr("Optional proxy")).Placeholder(a.tr("http:// or socks5:// host:port (no credentials)")).MaxLength(256).Grow(1).MinWidth(0).Disabled(locked)
+			})
 			ui.Row(c).Gap(10).Wrap().Children(func() {
 				ui.Segmented(c.Key("transfer-family"), &s.family, a.tr("Auto"), a.tr("IPv4"), a.tr("IPv6"), a.tr("Compare")).Disabled(locked)
 				ui.Checkbox(c.Key("transfer-compare"), &s.compare, a.tr("Direct + proxy")).Disabled(locked)
@@ -444,6 +450,7 @@ func (a *workspace) speedChart(c *ui.Context) {
 	ui.Column(c).Padding(12).Gap(7).Background(t.Surface).Border(1, t.Border).Radius(cardRadius).Children(func() {
 		ui.Text(c, a.tr("Application throughput")).FontSize(16).Bold()
 		ui.Textf(c, a.tr("0–%s Mbps · %.2f s payload observation"), axisValue(top, top), seconds).FontSize(11).TextColor(t.TextMuted)
+		a.chartWindowControls(c, "speed-window", &s.speedWindow)
 		colors := []ui.Color{t.Accent, ui.Hex("#A282CF")}
 		s.speedRoute = selectedIndex(s.speedRoute, len(s.labels))
 		if len(s.labels) > 1 {
@@ -460,12 +467,17 @@ func (a *workspace) speedChart(c *ui.Context) {
 			}
 		}
 		selectedLabel := s.labels[s.speedRoute]
-		data := s.points[selectedLabel]
-		s.speedIndex = selectedIndex(s.speedIndex, len(data))
-		xs := make([]float64, len(data))
-		for i, v := range data {
-			xs[i] = v.At.Seconds() / seconds
+		// Inspect visible original points only. The y scale remains shared across routes.
+		data := []network.Point{}
+		xs := []float64{}
+		for _, v := range s.points[selectedLabel] {
+			if x, ok := s.speedWindow.project(v.At.Seconds() / seconds); ok {
+				data = append(data, v)
+				xs = append(xs, x)
+			}
 		}
+		s.speedIndex = selectedIndex(s.speedIndex, len(data))
+
 		for i, label := range s.labels {
 			ui.Text(c, a.tr(label)).FontSize(11).TextColor(colors[i%2])
 		}
@@ -490,27 +502,38 @@ func (a *workspace) speedChart(c *ui.Context) {
 			for i, label := range s.labels {
 				color := colors[i%2]
 				var px, py float32
-				for j, v := range s.points[label] {
-					xx := x + w*float32(v.At.Seconds()/seconds)
+				prev := false
+				for _, v := range s.points[label] {
+					projected, ok := s.speedWindow.project(v.At.Seconds() / seconds)
+					if !ok {
+						prev = false
+						continue
+					}
+					xx := x + w*float32(projected)
 					yy := y + h*(1-float32(v.Mbps/top))
-					if j > 0 {
+					if prev {
 						p.StrokePath((&ui.Path{}).MoveTo(px, py).LineTo(xx, yy), 1.5, color)
 					}
 					radius := float32(2.5)
-					if label == selectedLabel && j == chosen {
+					if label == selectedLabel && len(data) > 0 && v.At == data[chosen].At {
 						p.Line(xx, y, xx, y+h, 1, t.TextMuted)
 						radius = 4.5
 					}
 					p.FillPath((&ui.Path{}).Circle(xx, yy, radius), color)
 					px, py = xx, yy
+					prev = true
 				}
 			}
 		})
 		ui.Row(c).Children(func() {
-			ui.Text(c, "0 s").FontSize(10).TextColor(t.TextMuted)
+			lo, hi := s.speedWindow.bounds()
+			ui.Textf(c, "%.2f s", lo*seconds).FontSize(10).TextColor(t.TextMuted)
 			ui.Spacer(c)
-			ui.Textf(c, "%.2f s", seconds).FontSize(10).TextColor(t.TextMuted)
+			ui.Textf(c, "%.2f s", hi*seconds).FontSize(10).TextColor(t.TextMuted)
 		})
+		if len(data) == 0 {
+			ui.Text(c, a.tr("No samples in this range")).FontSize(11).TextColor(t.TextMuted)
+		}
 		a.chartStepper(c, "speed-stepper", &s.speedIndex, len(data))
 		if len(data) > 0 {
 			p := data[s.speedIndex]
@@ -538,13 +561,7 @@ func (a *workspace) ipView(c *ui.Context) {
 		if !s.localLoaded {
 			ui.Text(c, a.tr("Inspect active local interfaces without network requests.")).FontSize(12).TextColor(t.TextMuted)
 		}
-		for i, v := range s.local {
-			ui.Row(c.Key(fmt.Sprintf("local-%d", i))).Gap(8).Children(func() {
-				ui.Text(c, v.Interface).Width(85).Bold().FontSize(12)
-				ui.Text(c, v.IP).Grow(1).FontSize(12)
-				ui.Text(c, v.Family).FontSize(11).TextColor(t.TextMuted)
-			})
-		}
+
 		ui.Column(c).Padding(14).Gap(8).Border(1, t.Border).Background(t.Surface).Radius(9).Children(func() {
 			ui.Text(c, a.tr("External IP / ASN provider")).FontSize(16).Bold()
 			ui.TextInput(c.Key("ip-endpoint"), &s.ipEndpoint).Label(a.tr("IP information endpoint")).Placeholder(a.tr("https://your-ip-info-provider/path")).MaxLength(2048).Disabled(a.anyBusy())
@@ -558,6 +575,16 @@ func (a *workspace) ipView(c *ui.Context) {
 			ui.Text(c, "IP: "+v.IP).FontSize(16).Bold()
 			ui.Text(c, "ASN: "+v.ASN+" · Organization: "+v.Organization).FontSize(12)
 			ui.Text(c, v.Detail).FontSize(11).TextColor(t.TextMuted)
+		}
+		for i, v := range s.local {
+			ui.Row(c.Key(fmt.Sprintf("local-%d", i))).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, v.Interface).Width(85).Bold().FontSize(12)
+				ui.Text(c, v.IP).Grow(1).MinWidth(0).FontSize(12).SingleLine().Tooltip(v.IP)
+				ui.Text(c, v.Family).FontSize(11).TextColor(t.TextMuted)
+				if ui.Button(c, a.tr("Copy")).Tooltip(a.tr("Copy address")).Clicked() {
+					a.copyText(c, v.IP)
+				}
+			})
 		}
 	})
 }

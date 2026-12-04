@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"netscope/internal/diagnostic"
 	"netscope/internal/journal"
@@ -27,6 +26,7 @@ type libraryState struct {
 	latest                                   map[int64]journal.Record
 	series                                   []journal.Record
 	trendRange, trendIndex                   int
+	trendWindow                              chartWindow
 	records                                  []journal.Record
 	search, appliedSearch                    string
 	filterKind, filterState, retentionChoice int
@@ -402,6 +402,7 @@ func (a *workspace) monitorView(c *ui.Context) {
 					if ui.Button(c, a.tr("Trend")).Disabled(a.storageBusy()).Clicked() {
 						l.selectedTask = task.ID
 						l.trendIndex = 0
+						l.trendWindow.reset()
 						l.dirty = true
 						l.refresh()
 					}
@@ -481,6 +482,7 @@ func (a *workspace) monitorTrend(c *ui.Context) {
 			ui.Spacer(c)
 			if ui.Segmented(c.Key("trend-range"), &l.trendRange, "120", "60", "20").Label(a.tr("Observation window")).Changed() {
 				l.trendIndex = 0
+				l.trendWindow.reset()
 			}
 		})
 		total, ok := 0, 0
@@ -519,10 +521,16 @@ func (a *workspace) monitorTrend(c *ui.Context) {
 		}
 		ui.Textf(c, a.tr("Latency 0–%.1f ms · time axis · gaps = failed / missing / long pause"), top).FontSize(11).TextColor(t.TextMuted)
 		accent, border := t.Accent, t.Border
-		xs := make([]float64, len(series))
-		for i, v := range series {
-			xs[i] = float64(v.At.Sub(start)) / float64(duration)
+		a.chartWindowControls(c, "trend-window", &l.trendWindow)
+		visible := []journal.Record{}
+		xs := []float64{}
+		for _, v := range series {
+			if x, ok := l.trendWindow.project(float64(v.At.Sub(start)) / float64(duration)); ok {
+				visible = append(visible, v)
+				xs = append(xs, x)
+			}
 		}
+		l.trendIndex = selectedIndex(l.trendIndex, len(visible))
 		chart := ui.Box(c.Key("monitor-chart")).Height(145)
 		if i, ok := chartPointer(chart, 54, 8, xs); ok {
 			l.trendIndex = i
@@ -544,7 +552,7 @@ func (a *workspace) monitorTrend(c *ui.Context) {
 			prev := false
 			var px, py float32
 			var previousAt time.Time
-			for i, v := range series {
+			for i, v := range visible {
 				x := x0 + w*float32(xs[i])
 				if i == chosen {
 					p.Line(x, y0, x, y0+h, 1, t.TextMuted)
@@ -570,21 +578,27 @@ func (a *workspace) monitorTrend(c *ui.Context) {
 			}
 		})
 		ui.Row(c).Children(func() {
-			ui.Text(c, start.Format("Jan 02 15:04:05")).FontSize(10).TextColor(t.TextMuted)
+			lo, hi := l.trendWindow.bounds()
+			ui.Text(c, start.Add(time.Duration(float64(duration)*lo)).Format("Jan 02 15:04:05")).FontSize(10).TextColor(t.TextMuted)
 			ui.Spacer(c)
-			ui.Text(c, end.Format("Jan 02 15:04:05")).FontSize(10).TextColor(t.TextMuted)
+			ui.Text(c, start.Add(time.Duration(float64(duration)*hi)).Format("Jan 02 15:04:05")).FontSize(10).TextColor(t.TextMuted)
 		})
 		ui.Text(c, a.tr("Status dots below plot are non-RTT observations; no zero latency is inferred.")).FontSize(10).TextColor(t.TextMuted)
-		a.chartStepper(c, "trend-stepper", &l.trendIndex, len(series))
-		selected := series[l.trendIndex]
-		latency := "—"
-		if selected.LatencyMS != nil {
-			latency = fmt.Sprintf("%.2f ms", *selected.LatencyMS)
+		a.chartStepper(c, "trend-stepper", &l.trendIndex, len(visible))
+		if len(visible) > 0 {
+			selected := visible[l.trendIndex]
+			latency := "—"
+			if selected.LatencyMS != nil {
+				latency = fmt.Sprintf("%.2f ms", *selected.LatencyMS)
+			}
+			ui.Textf(c, "%s · %s · %s", selected.At.Local().Format("2006-01-02 15:04:05"), a.tr(selected.State), latency).FontSize(12).Bold()
+			if selected.Anomaly != "" {
+				ui.Text(c, a.tr(selected.Anomaly)).FontSize(11).TextColor(t.Warning)
+			}
+		} else {
+			ui.Text(c, a.tr("No samples in this range")).FontSize(11).TextColor(t.TextMuted)
 		}
-		ui.Textf(c, "%s · %s · %s", selected.At.Local().Format("2006-01-02 15:04:05"), a.tr(selected.State), latency).FontSize(12).Bold()
-		if selected.Anomaly != "" {
-			ui.Text(c, a.tr(selected.Anomaly)).FontSize(11).TextColor(t.Warning)
-		}
+
 		ui.Text(c, a.tr("Recent anomalies")).Bold().FontSize(12)
 		shown := 0
 		for i := len(series) - 1; i >= 0 && shown < 8; i-- {
@@ -682,10 +696,10 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 			ui.Column(c.Key(fmt.Sprintf("record-%d", r.ID))).Padding(10).Gap(5).Radius(8).Background(t.Surface).Border(1, t.Border).Children(func() {
 				ui.Row(c).Gap(8).Children(func() {
 					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-						ui.Text(c, a.tr(r.Kind)+" · "+r.Target).FontSize(12).Bold().SingleLine()
+						ui.Text(c, a.tr(r.Kind)+" · "+r.Target).FontSize(12).Bold().SingleLine().Tooltip(r.Target)
 						ui.Text(c, r.At.Local().Format("Jan 02 15:04:05")+" · "+r.Route).FontSize(10).TextColor(t.TextMuted).SingleLine()
 					})
-					ui.Text(c, a.tr(r.State)).FontSize(11).Bold().TextColor(statusColor(t, r.State))
+					a.statusText(c, r.State)
 					latency := "—"
 					if r.LatencyMS != nil {
 						latency = fmt.Sprintf("%.2f ms", *r.LatencyMS)
@@ -707,15 +721,25 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 					ui.Text(c, a.tr(r.Anomaly)).FontSize(11).Bold()
 				}
 				if l.selectedRecord == r.ID {
-					status := "—"
-					if r.HTTPStatus > 0 {
-						status = fmt.Sprint(r.HTTPStatus)
-					}
-					ui.Textf(c, a.tr("HTTP status %s · %d/%d successes"), status, r.Success, r.Attempts).FontSize(11)
-					ui.Text(c, r.Note).FontSize(11).TextColor(t.TextMuted)
-					if ui.Button(c, a.tr("Copy summary")).Clicked() {
-						mygo.Clipboard.WriteText(fmt.Sprintf("%s | %s | %s | %s\n%s\n%s", r.At.Format(time.RFC3339), r.Kind, r.Target, r.State, r.Note, r.Anomaly))
-					}
+					a.detailPanel(c, fmt.Sprintf("record-detail-%d", r.ID), func() {
+						ui.Text(c, a.tr("Observation details")).FontSize(13).Bold()
+						ui.Text(c, r.Target).FontSize(12)
+						ui.Text(c, r.At.Local().Format("2006-01-02 15:04:05 MST")+" · "+r.Route).FontSize(11).TextColor(t.TextMuted)
+						status := "—"
+						if r.HTTPStatus > 0 {
+							status = fmt.Sprint(r.HTTPStatus)
+						}
+						ui.Textf(c, a.tr("HTTP status %s · %d/%d successes"), status, r.Success, r.Attempts).FontSize(11)
+						ui.Text(c, r.Note).FontSize(11).TextColor(t.TextMuted)
+						ui.Row(c).Gap(8).Children(func() {
+							if ui.Button(c, a.tr("Copy summary")).Clicked() {
+								a.copyText(c, fmt.Sprintf("%s | %s | %s | %s\n%s\n%s", r.At.Format(time.RFC3339), r.Kind, r.Target, r.State, r.Note, r.Anomaly))
+							}
+							if ui.Button(c, a.tr("Copy target")).Clicked() {
+								a.copyText(c, r.Target)
+							}
+						})
+					})
 				}
 			})
 		}

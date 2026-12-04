@@ -133,7 +133,8 @@ func (a *workspace) settingsView(c *ui.Context) {
 				return
 			}
 			ui.Text(c, a.tr("Logical JSON backups contain local history, monitor definitions and preferences. They are not encrypted.")).FontSize(11).TextColor(t.TextMuted)
-			ui.Text(c, filepath.Join(a.library.store.Dir, "backups")).FontSize(11).TextColor(t.TextMuted)
+			path := filepath.Join(a.library.store.Dir, "backups")
+			ui.Text(c, path).FontSize(11).TextColor(t.TextMuted).SingleLine().Tooltip(path)
 			ui.Row(c).Gap(8).Wrap().Children(func() {
 				if ui.Button(c, a.tr("Create backup")).Disabled(locked || s.confirm).Clicked() {
 					a.startBackup()
@@ -214,6 +215,9 @@ func (a *workspace) finishRestore(safety string) {
 	a.network.transfers = nil
 	a.network.points = nil
 	a.network.labels = nil
+	a.network.speedWindow.reset()
+	a.network.speedRoute = 0
+	a.network.speedIndex = 0
 	a.network.ip = nil
 	s.confirm = false
 	s.confirmName = ""

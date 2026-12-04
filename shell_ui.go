@@ -1,0 +1,138 @@
+package main
+
+import (
+	"strconv"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+func (a *workspace) sidebar(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c.Key("sidebar")).Width(196).Shrink(0).Padding(10, 10, 8, 10).Gap(7).Background(t.Surface).BorderEndWidth(1).BorderColor(t.Border).Children(func() {
+		ui.Row(c).Padding(6, 4).Gap(9).AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Size(32, 32).Radius(9).Background(t.Accent).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+				ui.Icon(c, navIcons[0]).FontSize(21).TextColor(t.AccentText)
+			})
+			ui.Column(c).Grow(1).Gap(2).Children(func() {
+				ui.Text(c, "NetScope").FontSize(19).Bold().SingleLine()
+				ui.Text(c, a.tr("Network workspace")).FontSize(10).TextColor(t.TextMuted).SingleLine()
+			})
+		})
+		if ui.Button(c.Key("open-command"), a.tr("Quick navigation")+"  ·  "+shortcutLabel()).Tooltip(a.tr("Search and open a tool")).Clicked() {
+			a.openCommands()
+		}
+		ui.Divider(c)
+		current := strconv.Itoa(a.page)
+		if ui.Sidebar(c.Key("navigation"), &current, func() {
+			for group, section := range navigation {
+				sectionElement := ui.SidebarSection(c, a.tr(section.title), nil, func() {
+					for _, id := range section.pages {
+						spec := pages[id]
+						label := spec.label
+						if id == 1 && a.library.store == nil {
+							label = "Session history"
+						}
+						ui.SidebarItem(c, strconv.Itoa(id), navIcons[spec.icon], a.tr(label)).Padding(4, 8).Gap(7).Radius(7).Tooltip(a.tr(spec.title))
+					}
+				})
+				if group > 0 {
+					sectionElement.Margin(6, 0, 0, 0)
+				}
+			}
+		}).Grow(1).Padding(4, 4).Gap(2).Changed() {
+			if n, e := strconv.Atoi(current); e == nil {
+				a.navigate(n)
+			}
+		}
+		ui.Divider(c)
+		ui.Row(c).Padding(4, 2).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Size(6, 6).Radius(3).Background(t.Success)
+			ui.Text(c, a.tr("LOCAL ONLY")).FontSize(10).Bold().TextColor(t.TextMuted)
+			ui.Spacer(c)
+			ui.Text(c, "v0.8.0").FontSize(10).TextColor(t.TextMuted)
+		})
+	})
+}
+
+func (a *workspace) header(c *ui.Context) {
+	t := c.Theme()
+	ui.Row(c.Key("workspace-header")).Padding(15, 22).Gap(12).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+		ui.Box(c).Size(38, 38).Radius(10).Background(t.Accent.Alpha(.10)).Children(func() {
+			ui.Row(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Children(func() { ui.Icon(c, navIcons[pages[a.page].icon]).FontSize(21).TextColor(t.Accent) })
+		})
+		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+			title := ui.Text(c.Key("page-title"), a.tr(pages[a.page].title)).FontSize(21).Bold()
+			if !c.Preferences().ReduceMotion {
+				title.ContentTransition(ui.ContentTransition{Animation: &microMotion})
+			}
+			ui.Text(c, a.tr(pages[a.page].description)).FontSize(11).TextColor(t.TextMuted)
+		})
+	})
+}
+
+type activityView struct {
+	label, action string
+	page          int
+	disabled      bool
+	stop          func()
+}
+
+func (a *workspace) activity() activityView {
+	switch {
+	case a.storageBusy():
+		page := 14
+		if a.storage.kind == "export" {
+			page = 1
+		}
+		return activityView{label: "Storage operation running", page: page}
+	case a.network.busy:
+		return activityView{"Network test running", "Cancel network test", a.network.page, a.network.canceling, a.network.stop}
+	case a.monitorBusy():
+		return activityView{"Monitor running", "Pause active monitor", 10, false, func() { a.library.scheduler.Pause(a.library.scheduler.Active()) }}
+	case a.running:
+		return activityView{"Diagnostic running", "Cancel diagnostic", 0, false, func() {
+			if a.cancel != nil {
+				a.cancel()
+			}
+			a.message = "Canceling…"
+		}}
+	case a.advanced.busy:
+		return activityView{"Protocol task running", "Cancel protocol task", a.advanced.page, a.advanced.canceling, a.advanced.stop}
+	case a.tools.busy:
+		return activityView{"Probe task running", "Cancel task", a.tools.job, a.tools.canceling, a.tools.stop}
+	default:
+		return activityView{label: "Ready", page: -1}
+	}
+}
+func (a *workspace) statusBar(c *ui.Context) {
+	t := c.Theme()
+	v := a.activity()
+	ui.Row(c.Key("status-bar")).Padding(6, 14).Gap(8).AlignItems(ui.Center).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Background(t.Surface).Children(func() {
+		color := t.Success
+		if a.anyBusy() {
+			color = t.Accent
+		}
+		dot := ui.Box(c.Key("status-dot")).Size(7, 7).Radius(4)
+		if !c.Preferences().ReduceMotion {
+			color = dot.AnimateColor("status", color, ui.Animation{Duration: 140 * time.Millisecond})
+		}
+		dot.Background(color)
+		ui.Text(c, a.tr(v.label)).FontSize(11).Bold().Grow(1).MinWidth(0).SingleLine()
+		if v.page >= 0 && v.page != a.page {
+			if ui.Button(c, a.tr("View task")).Tooltip(a.tr(pages[v.page].title)).Clicked() {
+				a.navigate(v.page)
+			}
+			if v.stop != nil && ui.Button(c, a.tr(v.action)).Disabled(v.disabled).Clicked() {
+				v.stop()
+			}
+		}
+		if a.library.problem != "" {
+			ui.Text(c, a.tr("History storage error")).FontSize(10).TextColor(t.Danger).Tooltip(a.library.problem)
+		} else if a.library.historyDisabled {
+			ui.Text(c, a.tr("History off")).FontSize(10).TextColor(t.TextMuted)
+		} else if a.library.store != nil {
+			ui.Text(c, a.tr("History on")).FontSize(10).TextColor(t.TextMuted)
+		}
+	})
+}
