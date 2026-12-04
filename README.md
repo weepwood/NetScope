@@ -1,7 +1,7 @@
 # NetScope
 
 本地优先的网络诊断工作台。MyGo v0.11.1 / Go 1.27.3+，首版纯 Native UI。
-当前为开发版本 v0.3.0，不发布、不推送。
+当前为开发版本 v0.4.0，不发布、不推送。
 
 ## 开发
 
@@ -9,7 +9,7 @@
 
 ```sh
 export PATH="$PWD/.tools/go/bin:$PATH"
-go mod tidy
+# P3 SQLite driver requires CGO and a C compiler.
 go test ./...
 go build -o netscope .
 ./netscope
@@ -44,3 +44,13 @@ go build -o netscope .
 - 代理凭据不持久化，密码在启动后清除；报告不含 URL 查询、用户密码或消息内容。
 
 详见 [P2 设计与边界](docs/P2.md) 及 [验收](docs/QA.md)。
+
+
+## P3 监控与历史
+
+- TCP/HTTP 周期监控（默认暂停）、串行调度、取消、失败退避和异常事件。
+- SQLite 本地摘要历史、搜索筛选、分页、趋势、JSON/CSV/Markdown 导出。
+- 默认 30 天保留、最多 10000 条，导出文件单独保留。
+- 本地 SQLite 未加密；监控定义可能包含路径，避免输入敏感数据。监控依赖应用 UI 事件循环，不提供后台守护服务。
+
+详见 [P3 设计与边界](docs/P3.md) 和 [验收记录](docs/QA.md)。

@@ -19,6 +19,7 @@ type toolEvent struct {
 	err      error
 }
 type toolState struct {
+	onComplete                      func(*toolState, error)
 	host, port, dnsHost, resolvers  string
 	mode, family, count, recordType int
 	busy, canceling                 bool
@@ -62,6 +63,9 @@ func (s *toolState) collect() {
 				s.records = append(s.records, *e.dns)
 			}
 			if e.finished {
+				if s.onComplete != nil {
+					s.onComplete(s, e.err)
+				}
 				s.busy = false
 				s.canceling = false
 				s.cancel = nil
@@ -166,7 +170,7 @@ func (s *toolState) startDNS() {
 func (a *workspace) connectivity(c *ui.Context) {
 	s := &a.tools
 	t := c.Theme()
-	locked := a.running || s.busy || a.advanced.busy
+	locked := a.running || s.busy || a.advanced.busy || a.monitorBusy()
 	ui.Scroll(c.Key("probe-scroll")).Grow(1).Padding(22).Gap(16).Children(func() {
 		ui.Column(c).Background(t.Surface).Radius(10).Border(1, t.Border).Padding(14).Gap(10).Children(func() {
 			ui.Row(c).Gap(10).Children(func() {
@@ -378,7 +382,7 @@ func (a *workspace) latencyChart(c *ui.Context, samples []probe.Sample, count in
 func (a *workspace) dnsView(c *ui.Context) {
 	s := &a.tools
 	t := c.Theme()
-	locked := a.running || s.busy || a.advanced.busy
+	locked := a.running || s.busy || a.advanced.busy || a.monitorBusy()
 	ui.Scroll(c.Key("dns-scroll")).Grow(1).Padding(22).Gap(16).Children(func() {
 		ui.Column(c).Background(t.Surface).Border(1, t.Border).Radius(10).Padding(14).Gap(10).Children(func() {
 			ui.Text(c, "HOSTNAME").FontSize(11).Bold().TextColor(t.TextMuted)

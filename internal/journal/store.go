@@ -1,0 +1,438 @@
+package journal
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "github.com/mattn/go-sqlite3"
+)
+
+const MaxRecords = 10000
+const MaxTasks = 16
+const PageSize = 50
+
+type Record struct {
+	ID                            int64
+	At                            time.Time
+	Kind, Target, Route, State    string
+	TaskID                        int64
+	LatencyMS                     *float64
+	HTTPStatus, Attempts, Success int
+	Note, Anomaly                 string
+}
+type Task struct {
+	ID                  int64
+	Name, Kind, Target  string
+	IntervalSec, SlowMS int
+}
+type Filter struct {
+	Search, Kind, State string
+	TaskID              int64
+	BeforeID            int64
+	Limit               int
+}
+type Store struct {
+	db  *sql.DB
+	Dir string
+}
+
+func OpenDefault() (*Store, error) {
+	base, e := os.UserConfigDir()
+	if e != nil {
+		return nil, e
+	}
+	return Open(filepath.Join(base, "NetScope"))
+}
+func Open(dir string) (*Store, error) {
+	if e := os.MkdirAll(dir, 0700); e != nil {
+		return nil, e
+	}
+	info, e := os.Lstat(dir)
+	if e != nil {
+		return nil, e
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("data directory is not a real directory")
+	}
+	if e = os.Chmod(dir, 0700); e != nil {
+		return nil, e
+	}
+	path := filepath.Join(dir, "history.sqlite3")
+	if i, e := os.Lstat(path); e == nil && !i.Mode().IsRegular() {
+		return nil, errors.New("database must be a regular file")
+	} else if e != nil && !os.IsNotExist(e) {
+		return nil, e
+	}
+	f, e := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if e != nil {
+		return nil, e
+	}
+	f.Close()
+	if e = os.Chmod(path, 0600); e != nil {
+		return nil, e
+	}
+	// Use one connection and rollback journal; no background database writer.
+	db, e := sql.Open("sqlite3", path)
+	if e != nil {
+		return nil, e
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	s := &Store{db: db, Dir: dir}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, e = db.ExecContext(ctx, "PRAGMA busy_timeout=750; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;"); e != nil {
+		db.Close()
+		return nil, e
+	}
+	if e = s.migrate(ctx); e != nil {
+		db.Close()
+		return nil, e
+	}
+	if e = s.Prune(ctx, time.Now()); e != nil {
+		db.Close()
+		return nil, e
+	}
+	return s, nil
+}
+func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) migrate(ctx context.Context) error {
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	var version int
+	if e = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); e != nil {
+		return e
+	}
+	if version > 1 {
+		return fmt.Errorf("database schema %d is newer than supported", version)
+	}
+	if version == 0 {
+		_, e = tx.ExecContext(ctx, `
+CREATE TABLE settings(key TEXT PRIMARY KEY,value INTEGER NOT NULL);
+INSERT INTO settings VALUES('retention_days',30);
+CREATE TABLE tasks(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,kind TEXT NOT NULL,target TEXT NOT NULL,interval_sec INTEGER NOT NULL CHECK(interval_sec BETWEEN 30 AND 3600),slow_ms INTEGER NOT NULL CHECK(slow_ms BETWEEN 100 AND 10000));
+CREATE TABLE records(id INTEGER PRIMARY KEY AUTOINCREMENT,at_ms INTEGER NOT NULL,kind TEXT NOT NULL,target TEXT NOT NULL,route TEXT NOT NULL,state TEXT NOT NULL,task_id INTEGER NOT NULL DEFAULT 0,latency_ms REAL,http_status INTEGER NOT NULL,attempts INTEGER NOT NULL,success INTEGER NOT NULL,note TEXT NOT NULL,anomaly TEXT NOT NULL);
+CREATE INDEX records_task_id ON records(task_id,id DESC);
+CREATE INDEX records_at ON records(at_ms);
+CREATE INDEX records_kind_id ON records(kind,id DESC);
+PRAGMA user_version=1;
+`)
+		if e != nil {
+			return e
+		}
+	}
+	return tx.Commit()
+}
+func (s *Store) Retention(ctx context.Context) (int, error) {
+	var n int
+	e := s.db.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='retention_days'").Scan(&n)
+	return n, e
+}
+func prune(ctx context.Context, tx *sql.Tx, now time.Time) error {
+	var n int
+	if e := tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='retention_days'").Scan(&n); e != nil {
+		return e
+	}
+	if _, e := tx.ExecContext(ctx, "DELETE FROM records WHERE at_ms < ?", now.AddDate(0, 0, -n).UnixMilli()); e != nil {
+		return e
+	}
+	_, e := tx.ExecContext(ctx, "DELETE FROM records WHERE id < (SELECT id FROM records ORDER BY id DESC LIMIT 1 OFFSET ?)", MaxRecords-1)
+	return e
+}
+func (s *Store) Prune(ctx context.Context, now time.Time) error {
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	if e = prune(ctx, tx, now); e != nil {
+		return e
+	}
+	return tx.Commit()
+}
+func (s *Store) SetRetention(ctx context.Context, n int, now time.Time) error {
+	if n != 7 && n != 30 && n != 90 {
+		return errors.New("retention must be 7, 30 or 90 days")
+	}
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	if _, e = tx.ExecContext(ctx, "UPDATE settings SET value=? WHERE key='retention_days'", n); e != nil {
+		return e
+	}
+	if e = prune(ctx, tx, now); e != nil {
+		return e
+	}
+	return tx.Commit()
+}
+func (s *Store) AddTask(ctx context.Context, t Task) (int64, error) {
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return 0, e
+	}
+	defer tx.Rollback()
+	var n int
+	if e = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM tasks").Scan(&n); e != nil {
+		return 0, e
+	}
+	if n >= MaxTasks {
+		return 0, errors.New("monitor limit reached")
+	}
+	result, e := tx.ExecContext(ctx, "INSERT INTO tasks(name,kind,target,interval_sec,slow_ms) VALUES(?,?,?,?,?)", t.Name, t.Kind, t.Target, t.IntervalSec, t.SlowMS)
+	if e != nil {
+		return 0, e
+	}
+	id, e := result.LastInsertId()
+	if e != nil {
+		return 0, e
+	}
+	return id, tx.Commit()
+}
+func (s *Store) Tasks(ctx context.Context) ([]Task, error) {
+	rows, e := s.db.QueryContext(ctx, "SELECT id,name,kind,target,interval_sec,slow_ms FROM tasks ORDER BY id")
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	var out []Task
+	for rows.Next() {
+		var t Task
+		if e = rows.Scan(&t.ID, &t.Name, &t.Kind, &t.Target, &t.IntervalSec, &t.SlowMS); e != nil {
+			return nil, e
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+func (s *Store) DeleteTask(ctx context.Context, id int64) error {
+	_, e := s.db.ExecContext(ctx, "DELETE FROM tasks WHERE id=?", id)
+	return e
+}
+func (s *Store) Clear(ctx context.Context) error {
+	_, e := s.db.ExecContext(ctx, "DELETE FROM records")
+	return e
+}
+func (s *Store) Count(ctx context.Context) (int, error) {
+	var n int
+	e := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM records").Scan(&n)
+	return n, e
+}
+func validateRecord(r Record) error {
+	if r.Kind == "" || len(r.Kind) > 48 || len(r.Target) > 4096 || len(r.Route) > 1024 || len(r.Note) > 4096 || len(r.Anomaly) > 256 {
+		return errors.New("invalid record fields")
+	}
+	switch r.State {
+	case "OK", "Failed", "Partial", "Canceled", "Unavailable":
+	default:
+		return errors.New("invalid record state")
+	}
+	if r.LatencyMS != nil && (math.IsNaN(*r.LatencyMS) || math.IsInf(*r.LatencyMS, 0) || *r.LatencyMS < 0) {
+		return errors.New("invalid latency")
+	}
+	if r.Attempts < 0 || r.Success < 0 || r.Success > r.Attempts || r.TaskID < 0 || r.HTTPStatus != 0 && (r.HTTPStatus < 100 || r.HTTPStatus > 599) {
+		return errors.New("invalid record counts")
+	}
+	return nil
+}
+func (s *Store) Insert(ctx context.Context, records []Record) ([]Record, error) {
+	if len(records) == 0 {
+		return nil, nil
+	}
+	if len(records) > 128 {
+		return nil, errors.New("record batch too large")
+	}
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return nil, e
+	}
+	defer tx.Rollback()
+	out := append([]Record(nil), records...)
+	for i := range out {
+		r := &out[i]
+		if e = validateRecord(*r); e != nil {
+			return nil, e
+		}
+		if r.At.IsZero() {
+			r.At = time.Now()
+		}
+		if r.TaskID > 0 {
+			var slow int
+			e = tx.QueryRowContext(ctx, "SELECT slow_ms FROM tasks WHERE id=?", r.TaskID).Scan(&slow)
+			if e != nil {
+				return nil, e
+			}
+			if e = anomaly(ctx, tx, r, slow); e != nil {
+				return nil, e
+			}
+		}
+		result, e := tx.ExecContext(ctx, "INSERT INTO records(at_ms,kind,target,route,state,task_id,latency_ms,http_status,attempts,success,note,anomaly) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", r.At.UnixMilli(), r.Kind, r.Target, r.Route, r.State, r.TaskID, r.LatencyMS, r.HTTPStatus, r.Attempts, r.Success, r.Note, r.Anomaly)
+		if e != nil {
+			return nil, e
+		}
+		r.ID, e = result.LastInsertId()
+		if e != nil {
+			return nil, e
+		}
+	}
+	if e = prune(ctx, tx, time.Now()); e != nil {
+		return nil, e
+	}
+	if e = tx.Commit(); e != nil {
+		return nil, e
+	}
+	return out, nil
+}
+
+// Anomaly transitions are deterministic and persisted atomically with the sample.
+// A canceled/unavailable observation does not enter the availability denominator or a streak.
+func anomaly(ctx context.Context, tx *sql.Tx, r *Record, slow int) error {
+	rows, e := tx.QueryContext(ctx, "SELECT state FROM records WHERE task_id=? AND state IN ('OK','Failed') ORDER BY id DESC LIMIT 3", r.TaskID)
+	if e != nil {
+		return e
+	}
+	var prior []string
+	for rows.Next() {
+		var v string
+		if e = rows.Scan(&v); e != nil {
+			rows.Close()
+			return e
+		}
+		prior = append(prior, v)
+	}
+	e = rows.Err()
+	rows.Close()
+	if e != nil {
+		return e
+	}
+	if r.State == "Failed" && len(prior) >= 2 && prior[0] == "Failed" && prior[1] == "Failed" && (len(prior) < 3 || prior[2] != "Failed") {
+		r.Anomaly = "3 consecutive failures"
+	}
+	if r.State == "OK" && len(prior) > 0 && prior[0] == "Failed" {
+		r.Anomaly = "Recovered"
+	}
+	if r.State == "OK" && r.LatencyMS != nil && *r.LatencyMS >= float64(slow) {
+		if r.Anomaly != "" {
+			r.Anomaly += "; "
+		}
+		r.Anomaly += "Slow response"
+	}
+	return nil
+}
+
+const columns = "id,at_ms,kind,target,route,state,task_id,latency_ms,http_status,attempts,success,note,anomaly"
+
+func scan(rows *sql.Rows) (Record, error) {
+	var r Record
+	var at int64
+	var latency sql.NullFloat64
+	e := rows.Scan(&r.ID, &at, &r.Kind, &r.Target, &r.Route, &r.State, &r.TaskID, &latency, &r.HTTPStatus, &r.Attempts, &r.Success, &r.Note, &r.Anomaly)
+	r.At = time.UnixMilli(at)
+	if latency.Valid {
+		r.LatencyMS = &latency.Float64
+	}
+	return r, e
+}
+func (s *Store) Query(ctx context.Context, f Filter) ([]Record, error) {
+	q := "SELECT " + columns + " FROM records WHERE 1=1"
+	var args []any
+	if f.Search != "" {
+		q += " AND (instr(lower(target),lower(?))>0 OR instr(lower(route),lower(?))>0 OR instr(lower(note),lower(?))>0)"
+		args = append(args, f.Search, f.Search, f.Search)
+	}
+	if f.Kind != "" {
+		q += " AND kind=?"
+		args = append(args, f.Kind)
+	}
+	if f.State != "" {
+		q += " AND state=?"
+		args = append(args, f.State)
+	}
+	if f.TaskID > 0 {
+		q += " AND task_id=?"
+		args = append(args, f.TaskID)
+	}
+	if f.BeforeID > 0 {
+		q += " AND id<?"
+		args = append(args, f.BeforeID)
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = PageSize
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	q += " ORDER BY id DESC LIMIT ?"
+	args = append(args, limit)
+	rows, e := s.db.QueryContext(ctx, q, args...)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	var out []Record
+	for rows.Next() {
+		r, e := scan(rows)
+		if e != nil {
+			return nil, e
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+func (s *Store) Series(ctx context.Context, id int64, limit int) ([]Record, error) {
+	r, e := s.Query(ctx, Filter{TaskID: id, Limit: limit})
+	if e != nil {
+		return nil, e
+	}
+	for i, j := 0, len(r)-1; i < j; i, j = i+1, j-1 {
+		r[i], r[j] = r[j], r[i]
+	}
+	return r, nil
+}
+func MS(d time.Duration) *float64 { v := float64(d) / float64(time.Millisecond); return &v }
+func State(v string) string {
+	switch strings.ToLower(v) {
+	case "ok", "complete":
+		return "OK"
+	case "canceled":
+		return "Canceled"
+	case "unavailable", "skipped":
+		return "Unavailable"
+	case "limited", "partial":
+		return "Partial"
+	case "timeout":
+		return "Failed"
+	default:
+		return "Failed"
+	}
+}
+
+// LatestTasks returns the most recent observation for each existing monitor.
+func (s *Store) LatestTasks(ctx context.Context) (map[int64]Record, error) {
+	rows, e := s.db.QueryContext(ctx, "SELECT "+columns+" FROM records WHERE id IN (SELECT (SELECT id FROM records WHERE task_id=tasks.id ORDER BY id DESC LIMIT 1) FROM tasks)")
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	out := map[int64]Record{}
+	for rows.Next() {
+		r, e := scan(rows)
+		if e != nil {
+			return nil, e
+		}
+		out[r.TaskID] = r
+	}
+	return out, rows.Err()
+}

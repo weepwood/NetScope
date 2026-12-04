@@ -34,6 +34,7 @@ type advancedResult struct {
 	message  string
 }
 type advancedState struct {
+	onReport        func(int, protocol.Report)
 	forms           [5]advancedForm
 	results         [5]advancedResult
 	busy, canceling bool
@@ -115,6 +116,9 @@ func (s *advancedState) collect() {
 		select {
 		case e := <-s.events:
 			if e.report != nil {
+				if s.onReport != nil {
+					s.onReport(s.page, *e.report)
+				}
 				v.reports = append(v.reports, *e.report)
 				v.selected = len(v.reports) - 1
 			}
@@ -143,7 +147,7 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 	f := s.form(page)
 	v := &s.results[page-5]
 	t := c.Theme()
-	locked := a.running || a.tools.busy || s.busy
+	locked := a.running || a.tools.busy || s.busy || a.monitorBusy()
 	ui.Scroll(c.Key(fmt.Sprintf("advanced-%d", page))).Grow(1).Padding(22).Gap(14).Children(func() {
 		ui.Column(c).Background(t.Surface).Border(1, t.Border).Radius(10).Padding(14).Gap(10).Children(func() {
 			label := "TARGET URL · GET"

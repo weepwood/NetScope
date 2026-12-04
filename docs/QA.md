@@ -29,3 +29,12 @@
 - UI 表单校验、跨页取消和互斥、代理密码清除、报告结果选择、五页浅色/深色、800×560 窗口离屏验收。截图位于 build/qa/p2-page-{5,6,7,8,9}-{light,dark}.png，另有 5/7 页 narrow；截图指标使用固定夹具，并非公网实测结果。
 - go test -count=1 ./...、go vet ./...、go test -race -count=1 ./...、go build -o netscope . 通过。
 - 未访问真实公网代理、未完成真实窗口逐项人工操作或 Windows/Linux 实机验证，不进行打包、签名、推送和发布。
+
+## P3 验收 · v0.4.0
+
+- 58 个顶层测试通过（P0–P2 43 项 + SQLite 8 项 + Monitor 4 项 + UI/统一历史 3 项），另有既有子测试。
+- SQLite：重启恢复、权限、事务回滚、可空延迟、字面筛选、分页、保留、容量上限、异常规则、三格式导出与转义、拒绝未来 schema。
+- Monitor：真实本地 TCP 成功/拒绝、HTTP 200/503、目标校验、显式启用、手动任务互斥、退避、取消。
+- 真实 P0/P1 DNS/P2 HTTP 结果统一入库，查询参数不写入。UI 添加暂停任务、趋势、搜索、详情、JSON 导出、清空确认；Monitor/History 浅色、深色及 800×560 窄窗口离屏截图见 build/qa/p3-*.png。图表为测试夹具，不是公网观测。
+- go test -count=1 ./...、go vet ./...、go test -race -count=1 ./...、go build -o netscope . 均通过（macOS ARM64，约 22 MB）。
+- 未启动真实外部监控、未验证真实窗口逐项操作、长时间运行/休眠/多实例调度、Windows/Linux 实机、签名打包或发布。未推送。

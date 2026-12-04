@@ -1,0 +1,744 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"netscope/internal/diagnostic"
+	"netscope/internal/journal"
+	"netscope/internal/monitor"
+	"netscope/internal/probe"
+	"netscope/internal/protocol"
+)
+
+type libraryState struct {
+	store                                    *journal.Store
+	scheduler                                monitor.Scheduler
+	tasks                                    []journal.Task
+	selectedTask                             int64
+	latest                                   map[int64]journal.Record
+	series                                   []journal.Record
+	records                                  []journal.Record
+	search, appliedSearch                    string
+	filterKind, filterState, retentionChoice int
+	before                                   int64
+	cursors                                  []int64
+	selectedRecord                           int64
+	hasNext                                  bool
+	count, days                              int
+	name, target, interval, slow             string
+	kind                                     int
+	confirmClear                             bool
+	confirmDelete                            int64
+	notice, problem                          string
+	dirty                                    bool
+	nextPrune                                time.Time
+}
+
+func dbContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 2*time.Second)
+}
+func (a *workspace) manualBusy() bool  { return a.running || a.tools.busy || a.advanced.busy }
+func (a *workspace) monitorBusy() bool { return a.library.scheduler.Active() != 0 }
+func (a *workspace) anyBusy() bool     { return a.manualBusy() || a.monitorBusy() }
+func (l *libraryState) init(s *journal.Store) {
+	l.store = s
+	l.interval = "60"
+	l.slow = "1000"
+	l.dirty = true
+	if s == nil {
+		return
+	}
+	ctx, cancel := dbContext()
+	defer cancel()
+	var e error
+	l.tasks, e = s.Tasks(ctx)
+	if e != nil {
+		l.problem = e.Error()
+		return
+	}
+	l.days, e = s.Retention(ctx)
+	if e != nil {
+		l.problem = e.Error()
+		return
+	}
+	for i, n := range []int{7, 30, 90} {
+		if n == l.days {
+			l.retentionChoice = i
+		}
+	}
+	l.nextPrune = time.Now().Add(time.Hour)
+	if len(l.tasks) > 0 {
+		l.selectedTask = l.tasks[0].ID
+	}
+	l.refresh()
+}
+func (l *libraryState) fail(e error) {
+	if e != nil {
+		l.problem = e.Error()
+	}
+}
+func (l *libraryState) save(records []journal.Record) error {
+	if l.store == nil {
+		return nil
+	}
+	ctx, cancel := dbContext()
+	defer cancel()
+	_, e := l.store.Insert(ctx, records)
+	if e != nil {
+		l.fail(e)
+		return e
+	}
+	l.dirty = true
+	return nil
+}
+
+var kinds = []string{"", "Diagnostics", "TCP", "ICMP", "DNS", "HTTP", "TLS", "Proxy", "SSE", "WebSocket", "Monitor TCP", "Monitor HTTP"}
+var states = []string{"", "OK", "Failed", "Partial", "Canceled", "Unavailable"}
+
+func (l *libraryState) filter() journal.Filter {
+	return journal.Filter{Search: l.appliedSearch, Kind: kinds[l.filterKind], State: states[l.filterState], BeforeID: l.before, Limit: journal.PageSize + 1}
+}
+func (l *libraryState) refresh() {
+	if l.store == nil {
+		return
+	}
+	ctx, cancel := dbContext()
+	defer cancel()
+	records, e := l.store.Query(ctx, l.filter())
+	if e != nil {
+		l.fail(e)
+		return
+	}
+	count, e := l.store.Count(ctx)
+	if e != nil {
+		l.fail(e)
+		return
+	}
+	var series []journal.Record
+	if l.selectedTask > 0 {
+		series, e = l.store.Series(ctx, l.selectedTask, 120)
+		if e != nil {
+			l.fail(e)
+			return
+		}
+	}
+	latest, e := l.store.LatestTasks(ctx)
+	if e != nil {
+		l.fail(e)
+		return
+	}
+	l.latest = latest
+	l.count = count
+	l.hasNext = len(records) > journal.PageSize
+	if l.hasNext {
+		records = records[:journal.PageSize]
+	}
+	l.records = records
+	l.series = series
+	l.dirty = false
+}
+func (a *workspace) tickLibrary(c *ui.Context) {
+	l := &a.library
+	if l.store == nil {
+		return
+	}
+	now := time.Now()
+	if l.scheduler.EnabledCount() > 0 || l.scheduler.Active() != 0 {
+		if e := l.scheduler.Tick(now, l.tasks, a.manualBusy(), func(r journal.Record) error { return l.save([]journal.Record{r}) }); e != nil {
+			l.fail(e)
+		}
+		c.After(250 * time.Millisecond)
+	}
+	if now.After(l.nextPrune) && !a.anyBusy() {
+		ctx, cancel := dbContext()
+		e := l.store.Prune(ctx, now)
+		cancel()
+		l.fail(e)
+		l.nextPrune = now.Add(time.Hour)
+		l.dirty = true
+	}
+	if l.dirty && (a.page == 1 || a.page == 10) {
+		l.refresh()
+	}
+}
+func (l *libraryState) addTask() {
+	interval, e := strconv.Atoi(strings.TrimSpace(l.interval))
+	if e != nil {
+		l.notice = "Invalid interval"
+		return
+	}
+	slow, e := strconv.Atoi(strings.TrimSpace(l.slow))
+	if e != nil {
+		l.notice = "Invalid slow threshold"
+		return
+	}
+	t, e := monitor.Validate(journal.Task{Name: l.name, Kind: []string{"TCP", "HTTP"}[l.kind], Target: l.target, IntervalSec: interval, SlowMS: slow})
+	if e != nil {
+		l.notice = e.Error()
+		return
+	}
+	ctx, cancel := dbContext()
+	defer cancel()
+	id, e := l.store.AddTask(ctx, t)
+	if e != nil {
+		l.fail(e)
+		return
+	}
+	t.ID = id
+	l.tasks = append(l.tasks, t)
+	l.selectedTask = id
+	l.name = ""
+	l.target = ""
+	l.notice = "Monitor added (paused)"
+	l.dirty = true
+}
+func (l *libraryState) deleteTask(id int64) {
+	if l.scheduler.Active() == id {
+		return
+	}
+	ctx, cancel := dbContext()
+	defer cancel()
+	if e := l.store.DeleteTask(ctx, id); e != nil {
+		l.fail(e)
+		return
+	}
+	l.scheduler.Pause(id)
+	for i, t := range l.tasks {
+		if t.ID == id {
+			l.tasks = append(l.tasks[:i], l.tasks[i+1:]...)
+			break
+		}
+	}
+	if l.selectedTask == id {
+		l.selectedTask = 0
+		l.series = nil
+		if len(l.tasks) > 0 {
+			l.selectedTask = l.tasks[0].ID
+		}
+	}
+	l.confirmDelete = 0
+	l.notice = "Monitor removed; existing observations retained"
+	l.dirty = true
+}
+func (l *libraryState) applyFilters() {
+	l.appliedSearch = strings.TrimSpace(l.search)
+	l.before = 0
+	l.cursors = nil
+	l.selectedRecord = 0
+	l.dirty = true
+	l.refresh()
+}
+func (l *libraryState) export(format string) {
+	ctx, cancel := dbContext()
+	defer cancel()
+	f := l.filter()
+	f.BeforeID = 0
+	f.Limit = 1000
+	rows, e := l.store.Query(ctx, f)
+	if e != nil {
+		l.fail(e)
+		return
+	}
+	path, e := l.store.Export(format, rows)
+	if e != nil {
+		l.fail(e)
+		return
+	}
+	l.notice = fmt.Sprintf("Exported %d records (up to 1000 latest matches): %s", len(rows), path)
+}
+func (l *libraryState) recordDiagnostic(r diagnostic.Report) {
+	state := "OK"
+	notes := []string{}
+	for _, s := range r.Steps {
+		if s.State == "Failed" || s.State == "Timeout" {
+			state = "Failed"
+		} else if s.State == "Canceled" {
+			state = "Canceled"
+		}
+		notes = append(notes, fmt.Sprintf("%s %s %.2f ms", s.Name, s.State, float64(s.Duration)/float64(time.Millisecond)))
+	}
+	if r.StatusCode == 0 && state == "OK" {
+		state = "Unavailable"
+	}
+	record := journal.Record{At: r.Started, Kind: "Diagnostics", Target: r.Target, Route: string(r.Family), State: state, LatencyMS: journal.MS(r.Total), HTTPStatus: r.StatusCode, Note: strings.Join(notes, " · "), Attempts: 1}
+	if state == "OK" {
+		record.Success = 1
+	}
+	l.save([]journal.Record{record})
+}
+func (l *libraryState) recordTools(s *toolState, err error) {
+	now := time.Now()
+	var records []journal.Record
+	if s.job == 3 {
+		for _, f := range []probe.Family{probe.V4, probe.V6, probe.Auto} {
+			group := []probe.Sample{}
+			for _, v := range s.samples {
+				if v.Family == f {
+					group = append(group, v)
+				}
+			}
+			if len(group) == 0 {
+				continue
+			}
+			stats := probe.Summarize(group)
+			state := "OK"
+			if stats.Attempted == 0 {
+				state = "Unavailable"
+			} else if stats.Success == 0 {
+				state = "Failed"
+			} else if stats.Failures > 0 || stats.Excluded > 0 {
+				state = "Partial"
+			}
+			if errors.Is(err, context.Canceled) {
+				state = "Canceled"
+			}
+			target := s.config.Host
+			if s.config.Kind == probe.TCP {
+				target = fmt.Sprintf("%s port %d", target, s.config.Port)
+			}
+			r := journal.Record{At: now, Kind: string(s.config.Kind), Target: target, Route: string(f), State: state, Attempts: stats.Attempted, Success: stats.Success, Note: fmt.Sprintf("Excluded %d; confirmed echo %d/%d; confirmed Echo only", stats.Excluded, stats.EchoReceived, stats.EchoSent)}
+			if stats.HasRTT {
+				r.Note += fmt.Sprintf("; P95 %.2f ms", float64(stats.P95)/float64(time.Millisecond))
+				r.LatencyMS = journal.MS(stats.Mean)
+			}
+			records = append(records, r)
+		}
+		if len(records) == 0 {
+			state := "Unavailable"
+			if errors.Is(err, context.Canceled) {
+				state = "Canceled"
+			} else if err != nil {
+				state = "Failed"
+			}
+			records = append(records, journal.Record{At: now, Kind: string(s.config.Kind), Target: s.config.Host, Route: string(s.config.Family), State: state, Note: "No sample observations"})
+		}
+	} else {
+		for _, v := range s.records {
+			state := journal.State(v.State)
+			if v.State == "No data" || v.State == "Alias only" {
+				state = "Partial"
+			}
+			r := journal.Record{At: now, Kind: "DNS", Target: s.query, Route: v.Resolver, State: state, LatencyMS: journal.MS(v.Duration), Attempts: 1, Note: fmt.Sprintf("%s · %s · %d record(s)", v.Type, v.State, len(v.Records))}
+			if state == "OK" {
+				r.Success = 1
+			}
+			records = append(records, r)
+		}
+	}
+	l.save(records)
+}
+func (l *libraryState) recordProtocol(page int, r protocol.Report) {
+	kind := string(r.Mode)
+	if page == 7 {
+		kind = "Proxy"
+	}
+	state := journal.State(r.State)
+	note := fmt.Sprintf("%s · %s · %d bytes · %d events · reused=%t", r.State, r.HTTPVersion, r.Bytes, len(r.Events), r.Reused)
+	// r.Error is classified by protocol, not copied from upstream bodies or URL errors.
+	if r.Error != "" {
+		note += " · " + r.Error
+	}
+	rec := journal.Record{At: time.Now(), Kind: kind, Target: r.Target, Route: r.Route, State: state, LatencyMS: journal.MS(r.Total), HTTPStatus: r.Status, Attempts: 1, Note: note}
+	if state == "OK" {
+		rec.Success = 1
+	}
+	l.save([]journal.Record{rec})
+}
+func (a *workspace) monitorView(c *ui.Context) {
+	l := &a.library
+	t := c.Theme()
+	ui.Scroll(c.Key("monitor-scroll")).Grow(1).Padding(22).Gap(14).Children(func() {
+		if l.store == nil {
+			ui.Text(c, "Monitoring unavailable: local database not open.").Bold()
+			ui.Text(c, l.problem).TextColor(t.TextMuted)
+			return
+		}
+		ui.Row(c).Gap(8).Wrap().Children(func() {
+			for _, v := range []struct {
+				n string
+				v int
+			}{{"CONFIGURED", len(l.tasks)}, {"ENABLED", l.scheduler.EnabledCount()}, {"RUNNING", boolInt(a.monitorBusy())}} {
+				ui.Column(c.Key(v.n)).Grow(1).MinWidth(90).Padding(12).Gap(4).Radius(8).Background(t.Surface).Border(1, t.Border).Children(func() {
+					ui.Text(c, v.n).FontSize(10).TextColor(t.TextMuted)
+					ui.Textf(c, "%d", v.v).FontSize(22).Bold()
+				})
+			}
+		})
+		ui.Row(c).Gap(8).Children(func() {
+			ui.Text(c, "Monitors").FontSize(17).Bold()
+			ui.Spacer(c)
+			if ui.Button(c, "Pause all").Disabled(l.scheduler.EnabledCount() == 0 && !a.monitorBusy()).Clicked() {
+				l.scheduler.PauseAll()
+			}
+		})
+		ui.Text(c, "Paused on startup · single active observation · only while this app is open and rendering.").FontSize(11).TextColor(t.TextMuted)
+		for _, task := range l.tasks {
+			ui.Column(c.Key(fmt.Sprintf("task-%d", task.ID))).Padding(12).Gap(7).Background(t.Surface).Border(1, t.Border).Radius(9).Children(func() {
+				ui.Row(c).Gap(8).Children(func() {
+					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+						ui.Text(c, task.Name).Bold().SingleLine()
+						ui.Text(c, task.Kind+" · "+task.Target).FontSize(11).SingleLine().TextColor(t.TextMuted)
+					})
+					status := "Paused"
+					if l.scheduler.Enabled(task.ID) {
+						status = "Enabled"
+					}
+					if l.scheduler.Active() == task.ID {
+						status = "Running"
+					}
+					ui.Text(c, status).FontSize(11).Bold()
+					if l.scheduler.Enabled(task.ID) {
+						if ui.Button(c, "Pause").Clicked() {
+							l.scheduler.Pause(task.ID)
+						}
+					} else if ui.Button(c, "Resume").Disabled(l.scheduler.Active() == task.ID).Clicked() {
+						l.scheduler.Resume(task, time.Now())
+					}
+				})
+				if last, ok := l.latest[task.ID]; ok {
+					latency := "—"
+					if last.LatencyMS != nil {
+						latency = fmt.Sprintf("%.2f ms", *last.LatencyMS)
+					}
+					ui.Textf(c, "Last: %s · %s · %s", last.State, latency, last.At.Local().Format("Jan 02 15:04:05")).FontSize(11).TextColor(t.TextMuted)
+					if last.Anomaly != "" {
+						ui.Text(c, last.Anomaly).FontSize(11).Bold()
+					}
+				} else {
+					ui.Text(c, "Last: not observed").FontSize(11).TextColor(t.TextMuted)
+				}
+				ui.Row(c).Gap(8).Wrap().Children(func() {
+					ui.Textf(c, "%ds interval · slow ≥ %dms", task.IntervalSec, task.SlowMS).FontSize(11).TextColor(t.TextMuted)
+					if due, ok := l.scheduler.Next(task.ID); ok && l.scheduler.Active() != task.ID {
+						ui.Text(c, "Next "+due.Format("15:04:05")).FontSize(11).TextColor(t.TextMuted)
+					}
+					ui.Spacer(c)
+					if ui.Button(c, "Trend").Clicked() {
+						l.selectedTask = task.ID
+						l.dirty = true
+						l.refresh()
+					}
+					label := "Remove"
+					if l.confirmDelete == task.ID {
+						label = "Confirm remove"
+					}
+					if ui.Button(c, label).Disabled(l.scheduler.Active() == task.ID).Clicked() {
+						if l.confirmDelete == task.ID {
+							l.deleteTask(task.ID)
+						} else {
+							l.confirmDelete = task.ID
+						}
+					}
+				})
+			})
+		}
+		if len(l.tasks) == 0 {
+			ui.Text(c, "No monitors. Add an authorized target below.").FontSize(12).TextColor(t.TextMuted)
+		}
+		if l.selectedTask > 0 {
+			a.monitorTrend(c)
+		}
+		ui.Column(c).Padding(14).Gap(9).Radius(9).Background(t.Surface).Border(1, t.Border).Children(func() {
+			ui.Text(c, "Add monitor").FontSize(16).Bold()
+			ui.TextInput(c.Key("monitor-name"), &l.name).Label("Monitor name").Placeholder("Name").MaxLength(80)
+			ui.Row(c).Gap(8).Children(func() {
+				ui.Segmented(c.Key("monitor-kind"), &l.kind, "TCP", "HTTP").Label("Monitor kind")
+				ph := "host:443"
+				if l.kind == 1 {
+					ph = "https://host/health"
+				}
+				ui.TextInput(c.Key("monitor-target"), &l.target).Label("Monitor target").Placeholder(ph).MaxLength(1024).Grow(1)
+			})
+			ui.Row(c).Gap(8).Wrap().Children(func() {
+				ui.Text(c, "Interval (s)").FontSize(11)
+				ui.TextInput(c.Key("monitor-interval"), &l.interval).Width(80).MaxLength(4)
+				ui.Text(c, "Slow (ms)").FontSize(11)
+				ui.TextInput(c.Key("monitor-slow"), &l.slow).Width(80).MaxLength(5)
+				ui.Spacer(c)
+				if ui.PrimaryButton(c, "Add paused monitor").Disabled(len(l.tasks) >= journal.MaxTasks).Clicked() {
+					l.addTask()
+				}
+			})
+			ui.Text(c, "30–3600 s · HTTP GET headers, 200–399 accepted · no query, proxy or credentials. Task URL is saved locally.").FontSize(11).TextColor(t.TextMuted)
+		})
+		a.libraryMessages(c)
+	})
+}
+func boolInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+func (a *workspace) monitorTrend(c *ui.Context) {
+	l := &a.library
+	t := c.Theme()
+	title := "Monitor trend"
+	interval := 60 * time.Second
+	for _, task := range l.tasks {
+		if task.ID == l.selectedTask {
+			title = task.Name + " · trend"
+			interval = time.Duration(task.IntervalSec) * time.Second
+		}
+	}
+	series := append([]journal.Record(nil), l.series...)
+	sort.SliceStable(series, func(i, j int) bool { return series[i].At.Before(series[j].At) })
+	ui.Column(c).Padding(12).Gap(8).Radius(9).Border(1, t.Border).Children(func() {
+		ui.Text(c, title).FontSize(16).Bold()
+		total, ok := 0, 0
+		sum, top := 0.0, 1.0
+		n := 0
+		for _, r := range series {
+			if r.State == "OK" || r.State == "Failed" {
+				total++
+				if r.State == "OK" {
+					ok++
+				}
+			}
+			if r.State == "OK" && r.LatencyMS != nil {
+				v := *r.LatencyMS
+				sum += v
+				n++
+				top = math.Max(top, v)
+			}
+		}
+		availability, avg := "—", "—"
+		if total > 0 {
+			availability = fmt.Sprintf("%.1f%%", 100*float64(ok)/float64(total))
+		}
+		if n > 0 {
+			avg = fmt.Sprintf("%.2f ms", sum/float64(n))
+		}
+		ui.Textf(c, "Last %d observations · sample availability %s (%d/%d) · mean %s", len(series), availability, ok, total, avg).FontSize(12)
+		if len(series) == 0 {
+			ui.Text(c, "No observations yet.").FontSize(12).TextColor(t.TextMuted)
+			return
+		}
+		start, end := series[0].At, series[len(series)-1].At
+		duration := end.Sub(start)
+		if duration <= 0 {
+			duration = time.Millisecond
+		}
+		ui.Textf(c, "Latency 0–%.1f ms · time axis · gaps = failed / missing / long pause", top).FontSize(11).TextColor(t.TextMuted)
+		accent, border := t.Accent, t.Border
+		ui.Box(c).Height(120).Draw(func(p *ui.Painter, r ui.Rect) {
+			x0, y0 := r.X+54, r.Y+9
+			w, h := r.W-62, r.H-18
+			if w <= 0 || h <= 0 {
+				return
+			}
+			for i := 0; i <= 4; i++ {
+				y := y0 + h*float32(i)/4
+				p.Line(x0, y, x0+w, y, 1, border)
+				if i%2 == 0 {
+					p.Text(r.X, y-5, fmt.Sprintf("%.1f", top*float64(4-i)/4), 10, t.TextMuted)
+				}
+			}
+			prev := false
+			var px, py float32
+			var previousAt time.Time
+			for _, v := range series {
+				if v.State != "OK" || v.LatencyMS == nil {
+					prev = false
+					continue
+				}
+				x := x0 + w*float32(float64(v.At.Sub(start))/float64(duration))
+				y := y0 + h*(1-float32(*v.LatencyMS/top))
+				if prev && v.At.Sub(previousAt) <= interval*2 {
+					p.StrokePath((&ui.Path{}).MoveTo(px, py).LineTo(x, y), 1.5, accent)
+				}
+				p.FillPath((&ui.Path{}).Circle(x, y, 2.5), accent)
+				prev = true
+				px, py = x, y
+				previousAt = v.At
+			}
+		})
+		ui.Row(c).Children(func() {
+			ui.Text(c, start.Format("Jan 02 15:04:05")).FontSize(10).TextColor(t.TextMuted)
+			ui.Spacer(c)
+			ui.Text(c, end.Format("Jan 02 15:04:05")).FontSize(10).TextColor(t.TextMuted)
+		})
+		ui.Text(c, "Recent anomalies").Bold().FontSize(12)
+		shown := 0
+		for i := len(series) - 1; i >= 0 && shown < 8; i-- {
+			r := series[i]
+			if r.Anomaly != "" {
+				ui.Text(c, r.At.Format("Jan 02 15:04")+" · "+r.Anomaly).FontSize(11)
+				shown++
+			}
+		}
+		if shown == 0 {
+			ui.Text(c, "None in this window").FontSize(11).TextColor(t.TextMuted)
+		}
+	})
+}
+func (a *workspace) libraryMessages(c *ui.Context) {
+	t := c.Theme()
+	l := &a.library
+	if l.notice != "" {
+		ui.Text(c, l.notice).FontSize(12).TextColor(t.TextMuted)
+	}
+	if l.problem != "" {
+		ui.Text(c, "Storage: "+l.problem).FontSize(12).Bold()
+	}
+}
+func (a *workspace) persistentHistory(c *ui.Context) {
+	l := &a.library
+	t := c.Theme()
+	ui.Scroll(c.Key("persistent-history")).Grow(1).Padding(22).Gap(12).Children(func() {
+		ui.Row(c).Gap(8).Children(func() {
+			ui.Textf(c, "%d saved observations", l.count).FontSize(16).Bold()
+			ui.Spacer(c)
+			if ui.Button(c, "Refresh").Clicked() {
+				l.refresh()
+			}
+		})
+		ui.Row(c).Gap(8).Children(func() {
+			submit := ui.TextInput(c.Key("history-search"), &l.search).Label("History search").Placeholder("Search target, route or note").Grow(1).MaxLength(160).Submitted()
+			if ui.Button(c, "Search").Clicked() || submit {
+				l.applyFilters()
+			}
+		})
+		ui.Row(c).Gap(10).Wrap().Children(func() {
+			kindOptions := append([]string{"All kinds"}, kinds[1:]...)
+			stateOptions := append([]string{"All states"}, states[1:]...)
+			kind, state := kindOptions[l.filterKind], stateOptions[l.filterState]
+			if ui.Select(c.Key("history-kind"), &kind, kindOptions).Label("Record kind").Width(158).Changed() {
+				for i, v := range kindOptions {
+					if v == kind {
+						l.filterKind = i
+						break
+					}
+				}
+				l.applyFilters()
+			}
+			if ui.Select(c.Key("history-state"), &state, stateOptions).Label("Record state").Width(140).Changed() {
+				for i, v := range stateOptions {
+					if v == state {
+						l.filterState = i
+						break
+					}
+				}
+				l.applyFilters()
+			}
+		})
+		ui.Row(c).Gap(8).Children(func() {
+			if ui.Button(c, "Newer").Disabled(len(l.cursors) == 0).Clicked() {
+				l.before = l.cursors[len(l.cursors)-1]
+				l.cursors = l.cursors[:len(l.cursors)-1]
+				l.refresh()
+			}
+			ui.Textf(c, "Page %d · %d rows", len(l.cursors)+1, len(l.records)).FontSize(11)
+			if ui.Button(c, "Older").Disabled(!l.hasNext).Clicked() {
+				l.cursors = append(l.cursors, l.before)
+				l.before = l.records[len(l.records)-1].ID
+				l.refresh()
+			}
+			ui.Spacer(c)
+			for _, format := range []string{"json", "csv", "md"} {
+				if ui.Button(c, "Export "+strings.ToUpper(format)).Clicked() {
+					l.export(format)
+				}
+			}
+		})
+		if len(l.records) == 0 {
+			ui.Text(c, "No matching observations").TextColor(t.TextMuted)
+		}
+		for _, r := range l.records {
+			ui.Column(c.Key(fmt.Sprintf("record-%d", r.ID))).Padding(10).Gap(5).Radius(8).Background(t.Surface).Border(1, t.Border).Children(func() {
+				ui.Row(c).Gap(8).Children(func() {
+					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+						ui.Text(c, r.Kind+" · "+r.Target).FontSize(12).Bold().SingleLine()
+						ui.Text(c, r.At.Local().Format("Jan 02 15:04:05")+" · "+r.Route).FontSize(10).TextColor(t.TextMuted).SingleLine()
+					})
+					ui.Text(c, r.State).FontSize(11).Bold()
+					latency := "—"
+					if r.LatencyMS != nil {
+						latency = fmt.Sprintf("%.2f ms", *r.LatencyMS)
+					}
+					ui.Text(c, latency).Width(83).FontSize(11)
+					label := "Details"
+					if l.selectedRecord == r.ID {
+						label = "Hide"
+					}
+					if ui.Button(c, label).Clicked() {
+						if l.selectedRecord == r.ID {
+							l.selectedRecord = 0
+						} else {
+							l.selectedRecord = r.ID
+						}
+					}
+				})
+				if r.Anomaly != "" {
+					ui.Text(c, r.Anomaly).FontSize(11).Bold()
+				}
+				if l.selectedRecord == r.ID {
+					status := "—"
+					if r.HTTPStatus > 0 {
+						status = fmt.Sprint(r.HTTPStatus)
+					}
+					ui.Textf(c, "HTTP status %s · %d/%d successes", status, r.Success, r.Attempts).FontSize(11)
+					ui.Text(c, r.Note).FontSize(11).TextColor(t.TextMuted)
+					if ui.Button(c, "Copy summary").Clicked() {
+						mygo.Clipboard.WriteText(fmt.Sprintf("%s | %s | %s | %s\n%s\n%s", r.At.Format(time.RFC3339), r.Kind, r.Target, r.State, r.Note, r.Anomaly))
+					}
+				}
+			})
+		}
+		ui.Column(c).Padding(12).Gap(8).Border(1, t.Border).Radius(9).Children(func() {
+			ui.Text(c, "Data retention").FontSize(15).Bold()
+			ui.Text(c, "Local summaries only · up to 10,000 records · applying a shorter retention deletes expired records. Exports are separate files.").FontSize(11).TextColor(t.TextMuted)
+			ui.Row(c).Gap(8).Wrap().Children(func() {
+				ui.Segmented(c.Key("retention"), &l.retentionChoice, "7 days", "30 days", "90 days").Label("Retention")
+				if ui.Button(c, "Apply retention").Disabled(a.anyBusy()).Clicked() {
+					ctx, cancel := dbContext()
+					days := []int{7, 30, 90}[l.retentionChoice]
+					e := l.store.SetRetention(ctx, days, time.Now())
+					cancel()
+					if e != nil {
+						l.fail(e)
+					} else {
+						l.days = days
+						l.notice = "Retention updated; expired records removed"
+						l.applyFilters()
+					}
+				}
+				ui.Textf(c, "Current %d days", l.days).FontSize(11)
+			})
+			if !l.confirmClear {
+				if ui.Button(c, "Clear all records").Disabled(a.anyBusy() || l.scheduler.EnabledCount() > 0).Clicked() {
+					l.confirmClear = true
+				}
+			} else {
+				ui.Text(c, "Delete all saved observations? Monitor definitions and exported files remain.").FontSize(12).Bold()
+				ui.Row(c).Gap(8).Children(func() {
+					if ui.Button(c, "Cancel clear").Clicked() {
+						l.confirmClear = false
+					}
+					if ui.Button(c, "Confirm clear").Disabled(a.anyBusy() || l.scheduler.EnabledCount() > 0).Clicked() {
+						ctx, cancel := dbContext()
+						e := l.store.Clear(ctx)
+						cancel()
+						if e != nil {
+							l.fail(e)
+						} else {
+							l.confirmClear = false
+							l.notice = "All saved observations cleared"
+							l.applyFilters()
+						}
+					}
+				})
+			}
+		})
+		a.libraryMessages(c)
+	})
+}
