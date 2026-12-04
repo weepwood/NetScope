@@ -1,7 +1,7 @@
 # NetScope
 
 本地优先的网络诊断工作台。MyGo v0.11.1 / Go 1.27.3+，首版纯 Native UI。
-当前版本 v0.13.0。macOS Universal 与 Apple Silicon 本地安装包已生成；GitHub 远程发布尚待配置目标仓库，并完成 Developer ID 签名与公证。
+当前版本 v0.13.0。macOS 提供 Universal（Intel + Apple Silicon）与 Apple Silicon 安装包；不使用 Apple Developer ID 签名、不进行公证。App 仅保留无身份的 ad-hoc 代码签名，DMG/ZIP 不签名。首次打开可能触发 Gatekeeper 提示，详见 [v0.13.0 发布说明](docs/RELEASE-v0.13.0.md)。
 
 ## 开发
 

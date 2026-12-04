@@ -126,13 +126,13 @@
 - 所有网络实验限 loopback；DNSSEC 仅本地签名测试区，不访问公共递归器；未操作正式数据库；未推送、打包或发布。NSEC/NSEC3 否定证明、RFC 5011 自动锚更新、跨平台实机与长时耐久仍未完成。
 
 
-## v0.13.0 macOS 发布候选包验收
+## v0.13.0 macOS 发布包验收
 
-- MyGo v0.11.1，`CGO_ENABLED=1`；分别生成 `darwin/arm64` 和 `darwin/universal`。
-- Universal 主程序通过 `lipo -info` 确认同时包含 arm64 与 x86_64；Info.plist 为 `dev.weepwood.netscope` / `0.13.0` / macOS 12.0。
-- Universal 与 arm64 DMG 均通过 `hdiutil verify`；只读挂载 Universal DMG，确认包含 NetScope.app 和 Applications 快捷入口；DMG 内 App 的 ad-hoc code signature 验证通过。
-- Universal app ZIP 通过 `unzip -t`；三个发行资产生成 SHA-256 清单。
-- 从 Universal .app 的实际可执行文件启动，隔离 HOME 下 SQLite schema v4 初始化成功、1050×720 原生窗口正常、第二实例被拒绝、SIGTERM 后正常退出。短时 RSS 约 130–133 MiB，CPU 0–0.1%，不是长期负载结论。
-- 当前机器没有有效 Apple Developer ID Application 证书；App 仅 ad-hoc 签名，未公证，`spctl` 不接受其作为已公证下载应用。不可将本次包描述为可直接面向公众下载的正式签名版。
-- 当前本地 Git 仓库没有 remote、GitHub 账号下未找到 NetScope 目标仓库，因此尚未 push、创建远程 tag 或 GitHub Release。请提供准确仓库 URL 后再做远程同步。
-- 发布资产位于被 `.gitignore` 排除的 `build/release/assets/`，不会混入源代码提交。具体清单见 [v0.13.0 发布候选记录](RELEASE-v0.13.0.md)。
+- MyGo v0.11.1，`CGO_ENABLED=1`；分别构建 `darwin/arm64` 和 `darwin/universal`。Universal Mach-O 同时包含 arm64 与 x86_64。
+- Info.plist：`dev.weepwood.netscope`，版本 `0.13.0`，最低 macOS `12.0`。
+- 按无 Apple Developer ID 身份的方式发布：App 仅 ad-hoc 签名（TeamIdentifier 不存在），DMG 和 ZIP 不做身份签名；未进行 Apple notarization。
+- 曾尝试移除 App 的 ad-hoc 签名。当前 macOS 主机直接运行该完全无签名的 Mach-O 会被系统以 SIGKILL 终止，因此最终保留 ad-hoc 签名以确保应用可执行。它不代表可信开发者签名，也不代表公证通过。
+- Universal 与 arm64 DMG 均通过 `hdiutil verify`；只读挂载 Universal DMG，确认包含 NetScope.app 和 Applications 快捷入口。Universal app ZIP 通过 `unzip -t`；三个二进制发行资产均生成 SHA-256 清单。
+- 从最终 Universal .app 的实际可执行文件启动：隔离 HOME、SQLite Schema v4、1050×720 原生窗口、第二实例互斥和正常退出均通过。
+- 未签名身份/未公证分发可能触发 Gatekeeper 提示。下载者应先校验 SHA-256；如系统阻止打开，可在 Finder 中对 App 使用“按住 Control 键点按 → 打开”，并确认来源可信后再继续。
+- 发布资产位于被 `.gitignore` 排除的 `build/release/assets/`，不会混入源代码提交。具体清单见 [v0.13.0 发布记录](RELEASE-v0.13.0.md)。
