@@ -167,6 +167,8 @@ func (a *workspace) applyPreset(p journal.TargetPreset, page int) {
 		a.target = t.origin
 		a.family = p.Family
 	case 3:
+		a.tools.holdEchoAuthorized = false
+		a.tools.holdEcho = false
 		a.tools.host = t.host
 		a.tools.port = t.port
 		a.tools.family = p.Family

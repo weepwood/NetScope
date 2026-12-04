@@ -25,6 +25,7 @@ type toolState struct {
 	host, port, dnsHost, resolvers  string
 	mode, family, count, recordType int
 	dnsExplicitOnly                 bool
+	dnsSEC, dnsRepeat               bool
 	holdSeconds                     int
 	holdEcho, holdEchoAuthorized    bool
 	holdEchoConfig                  probe.HoldConfig
@@ -173,19 +174,51 @@ func (s *toolState) startDNS() {
 	if s.recordType > 0 {
 		kinds = []string{kinds[s.recordType-1]}
 	}
+	repeat, sec := s.dnsRepeat, s.dnsSEC
+	if repeat && (len(servers) != 1 || servers[0] == "" || len(kinds) != 1) {
+		s.message = "Cache observation requires one explicit resolver and one record type"
+		return
+	}
+	if sec && len(seen) == 0 {
+		s.message = "DNSSEC evidence requires an explicit resolver"
+		return
+	}
 	s.records = nil
 	s.query = host
 	ctx, cancel, ch := s.begin(4)
 	go func() {
 		defer cancel()
-		for _, kind := range kinds {
-			for _, server := range servers {
-				if ctx.Err() != nil {
+		rounds := 1
+		if repeat {
+			rounds = 3
+		}
+		for round := 1; round <= rounds; round++ {
+			for _, kind := range kinds {
+				for idx, server := range servers {
+					if ctx.Err() != nil {
+						ch <- toolEvent{finished: true, err: ctx.Err()}
+						return
+					}
+					var r probe.DNSResult
+					if sec && server != "" {
+						r = probe.LookupDNSSEC(ctx, host, server, kind)
+					} else {
+						r = probe.Lookup(ctx, host, server, kind)
+					}
+					r.Round = round
+					r.Endpoint = idx + 1
+					ch <- toolEvent{dns: &r}
+				}
+			}
+			if round < rounds {
+				timer := time.NewTimer(2 * time.Second)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
 					ch <- toolEvent{finished: true, err: ctx.Err()}
 					return
+				case <-timer.C:
 				}
-				r := probe.Lookup(ctx, host, server, kind)
-				ch <- toolEvent{dns: &r}
 			}
 		}
 		ch <- toolEvent{finished: true, err: ctx.Err()}
@@ -524,6 +557,8 @@ func (a *workspace) dnsView(c *ui.Context) {
 			ui.Text(c, a.tr("ADDITIONAL RESOLVERS (optional)")).FontSize(11).Bold().TextColor(t.TextMuted)
 			ui.TextInput(c.Key("resolvers"), &s.resolvers).Label(a.tr("DNS resolvers")).Placeholder("1.1.1.1, https://dns.example/dns-query").MaxLength(1025).Disabled(locked)
 			ui.Checkbox(c.Key("dns-explicit-only"), &s.dnsExplicitOnly, a.tr("Skip system DNS lookup")).Disabled(locked)
+			ui.Checkbox(c.Key("dnssec"), &s.dnsSEC, a.tr("Request DNSSEC evidence (DO)")).Disabled(locked)
+			ui.Checkbox(c.Key("dns-repeat"), &s.dnsRepeat, a.tr("Cache observation: three queries, 2 s apart")).Disabled(locked)
 			ui.Row(c).Gap(10).Children(func() {
 				ui.Segmented(c.Key("types"), &s.recordType, a.tr("All"), a.tr("A"), a.tr("AAAA"), a.tr("CNAME")).Label(a.tr("Record type")).Disabled(locked)
 				ui.Spacer(c)
@@ -545,7 +580,7 @@ func (a *workspace) dnsView(c *ui.Context) {
 		for _, kind := range []string{"A", "AAAA"} {
 			var explicit []probe.DNSResult
 			for _, r := range s.records {
-				if r.Type == kind && r.Resolver != "System" {
+				if r.Type == kind && r.Resolver != "System" && r.Round <= 1 {
 					explicit = append(explicit, r)
 				}
 			}
@@ -561,16 +596,23 @@ func (a *workspace) dnsView(c *ui.Context) {
 				}
 			}
 		}
+		a.dnsCacheEvidence(c, s.records)
 		for i, r := range s.records {
 			ui.Column(c.Key(fmt.Sprintf("dns-%d", i))).Background(t.Surface).Border(1, t.Border).Radius(8).Padding(12).Gap(6).Children(func() {
 				ui.Row(c).Gap(10).Children(func() {
 					ui.Text(c, r.Type).Width(54).Bold()
+					if r.Round > 0 {
+						ui.Textf(c, "#%d", r.Round).FontSize(11)
+					}
 					ui.Text(c, r.Resolver).Grow(1).FontSize(12)
 					ui.Text(c, a.tr(r.State)).FontSize(12).Bold()
 					ui.Text(c, ms(r.Duration)).FontSize(12).FontFeatures("tnum").Width(86)
 				})
 				for _, record := range r.Records {
 					ui.Text(c, record).Font("monospace").FontSize(12)
+				}
+				if r.DNSSEC != nil {
+					ui.Text(c, r.DNSSEC.Text()).FontSize(11).TextColor(t.TextMuted)
 				}
 				if r.Detail != "" {
 					ui.Text(c, r.Detail).FontSize(11).TextColor(t.TextMuted)

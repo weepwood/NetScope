@@ -374,6 +374,9 @@ func (a *workspace) sessionReport(c *ui.Context, r session.Session) {
 			if ui.Button(c, a.tr("Copy report")).Clicked() {
 				a.copyText(c, r.Text())
 			}
+			if ui.Button(c, a.tr("Reuse saved plan")).Disabled(a.anyBusy() || a.closing).Clicked() {
+				a.reuseSessionPlan(r.Plan)
+			}
 		})
 		ui.Text(c, r.Plan.Origin+" · "+r.Plan.Family+" · "+ms(r.Duration)).FontSize(12).Bold()
 		ui.Text(c, r.ID+" · "+r.Started.Local().Format("2006-01-02 15:04:05")).FontSize(10).TextColor(t.TextMuted)
@@ -674,4 +677,42 @@ func filterSessions(rows []session.Session, q string) []session.Session {
 		}
 	}
 	return out
+}
+
+// Archived plans are templates, not executable requests or authorizations.
+// A stored origin deliberately lacks the original path and credentials.
+func (a *workspace) reuseSessionPlan(p session.Plan) {
+	if a.anyBusy() || a.closing {
+		return
+	}
+	s := &a.sessions
+	s.revoke()
+	s.target = p.Origin
+	s.proxy = p.ProxyOrigin
+	s.user = ""
+	s.password = ""
+	s.family = 0
+	if p.Family == "IPv4" {
+		s.family = 1
+	} else if p.Family == "IPv6" {
+		s.family = 2
+	}
+	s.longTCP = p.LongTCP
+	s.skipTCP = p.SkipTCP
+	s.route = p.Route
+	s.nativeRoute = p.NativeRoute
+	s.stream = p.Stream
+	s.http3 = p.HTTP3
+	s.tcpCount = 0
+	switch p.TCPCount {
+	case 5:
+		s.tcpCount = 1
+	case 20:
+		s.tcpCount = 2
+	case 30:
+		s.tcpCount = 3
+	case 10:
+		s.longTCP = false
+	}
+	s.notice = "Plan copied from archive; review target path and credentials, then authorize again."
 }

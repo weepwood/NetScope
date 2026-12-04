@@ -46,6 +46,9 @@ func TestHTTP3ActualQUIC(t *testing.T) {
 	if r.State != "Complete" || r.HTTPVersion != "HTTP/3.0" || r.Bytes != 5 || r.TLS == nil || !r.TLS.Verified || r.TLS.ALPN != "h3" || strings.Contains(r.Text(), "/private") {
 		t.Fatal(r.Text())
 	}
+	if r.QUIC == nil || r.QUIC.PacketsSent == 0 || r.QUIC.BytesReceived == 0 || r.QUIC.SmoothedRTT <= 0 || !strings.Contains(r.Text(), "currently declared lost") {
+		t.Fatal(r.Text())
+	}
 	config.Target = "https://" + packet.LocalAddr().String() + "/redirect"
 	engine.Run(context.Background(), config, func(v Report) { r = v }, nil)
 	if r.Status != 302 {

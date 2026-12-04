@@ -205,7 +205,15 @@ type Event struct {
 	Bytes   int
 	Kind    string
 }
+
+// QUICStats is a snapshot before connection teardown, not packet capture.
+type QUICStats struct {
+	Version                                                                                          string
+	MinRTT, LatestRTT, SmoothedRTT, MeanDeviation                                                    time.Duration
+	CongestionWindow, BytesSent, BytesReceived, PacketsSent, PacketsReceived, BytesLost, PacketsLost uint64
+}
 type Report struct {
+	QUIC                                                                       *QUICStats
 	Started                                                                    time.Time
 	Reads                                                                      ReadTiming
 	Mode                                                                       Mode
@@ -439,6 +447,9 @@ func (r Report) Text() string {
 	}
 	fmt.Fprintf(&b, "%s | %s | %s | request %d\n%s · %s · %s\n", r.Mode, r.Target, r.Route, r.Request, r.State, r.HTTPVersion, r.Error)
 	fmt.Fprintf(&b, "DNS: %s\nRemote peer: %s; reused=%t; total=%s; status=%d; bytes=%d\n", r.DNSPosition, r.Remote, r.Reused, r.Total.Round(time.Microsecond), r.Status, r.Bytes)
+	if r.QUIC != nil {
+		fmt.Fprintf(&b, "QUIC %s · smoothed RTT %s · min/latest %s/%s · RTT variation %s · cwnd %d B\nQUIC bytes sent/received %d/%d; packets sent/received %d/%d; currently declared lost %d packets / %d bytes (not path loss rate)\n", r.QUIC.Version, r.QUIC.SmoothedRTT, r.QUIC.MinRTT, r.QUIC.LatestRTT, r.QUIC.MeanDeviation, r.QUIC.CongestionWindow, r.QUIC.BytesSent, r.QUIC.BytesReceived, r.QUIC.PacketsSent, r.QUIC.PacketsReceived, r.QUIC.PacketsLost, r.QUIC.BytesLost)
+	}
 	if r.HasFirstByte {
 		fmt.Fprintf(&b, "First response byte: %s since request start\n", r.FirstByte.Round(time.Microsecond))
 	}

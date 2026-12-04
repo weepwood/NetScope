@@ -314,7 +314,17 @@ func (l *libraryState) recordTools(s *toolState, err error) {
 			if v.State == "No data" || v.State == "Alias only" {
 				state = "Partial"
 			}
-			r := journal.Record{At: now, Kind: "DNS", Target: s.query, Route: v.Resolver, State: state, LatencyMS: journal.MS(v.Duration), Attempts: 1, Note: fmt.Sprintf("%s · %s · %d record(s)", v.Type, v.State, len(v.Records))}
+			at := v.Started
+			if at.IsZero() {
+				at = now
+			}
+			r := journal.Record{At: at, Kind: "DNS", Target: s.query, Route: v.Resolver, State: state, LatencyMS: journal.MS(v.Duration), Attempts: 1, Note: fmt.Sprintf("%s · %s · %d record(s)", v.Type, v.State, len(v.Records))}
+			if v.Round > 0 {
+				r.Note += fmt.Sprintf(" · round %d · endpoint %d", v.Round, v.Endpoint)
+			}
+			if v.DNSSEC != nil {
+				r.Note += " · " + v.DNSSEC.Text()
+			}
 			if state == "OK" {
 				r.Success = 1
 			}
@@ -335,6 +345,9 @@ func (l *libraryState) recordProtocol(page int, r protocol.Report) {
 		if r.Reads.Count > 1 {
 			note += fmt.Sprintf(" · max read gap %.2f ms", float64(r.Reads.MaxGap)/float64(time.Millisecond))
 		}
+	}
+	if q := r.QUIC; q != nil {
+		note += fmt.Sprintf(" · QUIC srtt %.2f ms · packets sent %d · declared lost %d", float64(q.SmoothedRTT)/float64(time.Millisecond), q.PacketsSent, q.PacketsLost)
 	}
 	// r.Error is classified by protocol, not copied from upstream bodies or URL errors.
 	if r.Error != "" {

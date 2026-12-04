@@ -447,6 +447,9 @@ func (a *workspace) protocolReport(c *ui.Context, r protocol.Report) {
 		}
 		ui.Text(c, a.tr("First byte and headers are measured from request start; body time starts after headers. Proxy tunnel internals and server processing are not separately inferred.")).FontSize(11).TextColor(t.TextMuted)
 	})
+	if r.QUIC != nil {
+		a.quicEvidence(c, *r.QUIC)
+	}
 	if r.Mode != protocol.TLS && r.TLS != nil {
 		a.tlsDetails(c, "TLS peer details", *r.TLS)
 	}

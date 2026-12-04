@@ -21,6 +21,9 @@ type DNSResult struct {
 	Records               []string
 	Duration              time.Duration
 	Detail                string
+	Started               time.Time
+	Round, Endpoint       int
+	DNSSEC                *DNSSECEvidence
 }
 
 func Resolver(raw string) (string, error) {
@@ -56,7 +59,13 @@ func Lookup(ctx context.Context, host, server, kind string) DNSResult {
 	return lookup(ctx, host, server, kind, nil)
 }
 func lookup(ctx context.Context, host, server, kind string, trust *tls.Config) (r DNSResult) {
-	r = DNSResult{Type: kind, State: "Failed"}
+	return lookupOptions(ctx, host, server, kind, trust, false)
+}
+func LookupDNSSEC(ctx context.Context, host, server, kind string) DNSResult {
+	return lookupOptions(ctx, host, server, kind, nil, true)
+}
+func lookupOptions(ctx context.Context, host, server, kind string, trust *tls.Config, dnssec bool) (r DNSResult) {
+	r = DNSResult{Type: kind, State: "Failed", Started: time.Now()}
 	started := time.Now()
 	defer func() { r.Duration = time.Since(started) }()
 	host, e := Host(host)
@@ -77,6 +86,10 @@ func lookup(ctx context.Context, host, server, kind string, trust *tls.Config) (
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	if server == "" {
+		if dnssec {
+			r.Detail = "DNSSEC evidence requires an explicit resolver"
+			return r
+		}
 		r.Resolver = "System"
 		switch kind {
 		case "A", "AAAA":
@@ -101,7 +114,7 @@ func lookup(ctx context.Context, host, server, kind string, trust *tls.Config) (
 		}
 	} else {
 		var matching bool
-		r.Records, r.Detail, matching, e = exchangeTrusted(ctx, host, server, kind, trust)
+		r.Records, r.Detail, matching, e = exchangeOptions(ctx, host, server, kind, trust, dnssec, &r.DNSSEC)
 		if e == nil && !matching {
 			r.State = "No data"
 			if len(r.Records) > 0 {
@@ -149,6 +162,9 @@ func exchange(ctx context.Context, host, server, kind string) ([]string, string,
 	return exchangeTrusted(ctx, host, server, kind, nil)
 }
 func exchangeTrusted(ctx context.Context, host, server, kind string, trust *tls.Config) ([]string, string, bool, error) {
+	return exchangeOptions(ctx, host, server, kind, trust, false, nil)
+}
+func exchangeOptions(ctx context.Context, host, server, kind string, trust *tls.Config, dnssec bool, evidence **DNSSECEvidence) ([]string, string, bool, error) {
 	typ, ok := map[string]dnsmessage.Type{"A": dnsmessage.TypeA, "AAAA": dnsmessage.TypeAAAA, "CNAME": dnsmessage.TypeCNAME}[kind]
 	if !ok {
 		return nil, "", false, fmt.Errorf("unsupported record type")
@@ -164,6 +180,13 @@ func exchangeTrusted(ctx context.Context, host, server, kind string, trust *tls.
 	q := dnsmessage.Message{Header: dnsmessage.Header{ID: binary.BigEndian.Uint16(id[:]), RecursionDesired: true}, Questions: []dnsmessage.Question{{Name: name, Type: typ, Class: dnsmessage.ClassINET}}}
 	if strings.HasPrefix(server, "https://") || strings.HasPrefix(server, "quic://") {
 		q.ID = 0
+	}
+	if dnssec {
+		var h dnsmessage.ResourceHeader
+		if e = h.SetEDNS0(1232, 0, true); e != nil {
+			return nil, "", false, e
+		}
+		q.Additionals = []dnsmessage.Resource{{Header: h, Body: &dnsmessage.OPTResource{}}}
 	}
 	wire, e := q.Pack()
 	if e != nil {
@@ -240,29 +263,25 @@ func exchangeTrusted(ctx context.Context, host, server, kind string, trust *tls.
 	if m.Truncated {
 		return nil, "", false, fmt.Errorf("truncated DNS response")
 	}
-	if m.RCode != dnsmessage.RCodeSuccess {
-		return nil, "", false, rcodeError{m.RCode}
-	}
-	// Only report the queried name and reachable CNAME owners, not unrelated answer records.
-	reachable := map[string]bool{strings.ToLower(name.String()): true}
-	for pass := 0; pass < 16; pass++ {
-		changed := false
-		for _, a := range m.Answers {
-			if a.Header.Class != dnsmessage.ClassINET || !reachable[strings.ToLower(a.Header.Name.String())] {
-				continue
-			}
-			if alias, ok := a.Body.(*dnsmessage.CNAMEResource); ok {
-				target := strings.ToLower(alias.CNAME.String())
-				if !reachable[target] {
-					reachable[target] = true
-					changed = true
-				}
-			}
-		}
-		if !changed {
+	rcode := m.RCode
+	for _, rr := range m.Additionals {
+		if rr.Header.Type == dnsmessage.TypeOPT {
+			rcode = rr.Header.ExtendedRCode(rcode)
 			break
 		}
 	}
+	if evidence != nil && dnssec {
+		*evidence = inspectDNSSEC(m)
+	}
+	if rcode != dnsmessage.RCodeSuccess {
+		return nil, "", false, rcodeError{rcode}
+	}
+	// Follow a single unambiguous CNAME chain, independent of RR order.
+	reachable, e := cnameOwners(m.Answers, name.String())
+	if e != nil {
+		return nil, "", false, e
+	}
+
 	records := []string{}
 	matching := false
 	truncated := false

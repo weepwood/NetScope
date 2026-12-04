@@ -39,6 +39,10 @@ func (e Engine) http3Request(parent context.Context, p prepared) (r Report) {
 	}
 	defer closeConn()
 	st := conn.ConnectionState()
+	defer func() {
+		v := conn.ConnectionStats()
+		r.QUIC = &QUICStats{Version: st.Version.String(), MinRTT: v.MinRTT, LatestRTT: v.LatestRTT, SmoothedRTT: v.SmoothedRTT, MeanDeviation: v.MeanDeviation, CongestionWindow: v.CongestionWindow, BytesSent: v.BytesSent, BytesReceived: v.BytesReceived, PacketsSent: v.PacketsSent, PacketsReceived: v.PacketsReceived, BytesLost: v.BytesLost, PacketsLost: v.PacketsLost}
+	}()
 	t.end("quic", "OK", fmt.Sprintf("QUIC %s · %s", st.Version, st.TLS.NegotiatedProtocol))
 	t.remote = conn.RemoteAddr().String()
 	r.TLS = certInfo(st.TLS, nil)
