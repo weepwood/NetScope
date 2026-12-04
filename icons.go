@@ -13,4 +13,9 @@ var navIcons = []*ui.SVG{
 	navIcon(`<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.1"/>`),
 	navIcon(`<path d="M2 12h4l3-7 5 14 3-7h5"/>`),
 	navIcon(`<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18M5 7h14M5 17h14"/>`),
+	navIcon(`<path d="M4 5h16v14H4zM4 10h16M7 7.5h.1m2 0h.1M7 13h10m-10 3h6"/>`),
+	navIcon(`<path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6zM9 12l2 2 4-4"/>`),
+	navIcon(`<path d="M3 7h15l-3-3m3 3-3 3M21 17H6l3-3m-3 3 3 3"/>`),
+	navIcon(`<path d="M3 6h18M3 12h13M3 18h8m8-4 3 4-3 4"/>`),
+	navIcon(`<path d="M5 4 2 12l3 8m14-16 3 8-3 8M8 12h8m-5-3-3 3 3 3m2-6 3 3-3 3"/>`),
 }

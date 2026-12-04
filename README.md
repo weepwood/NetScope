@@ -1,7 +1,7 @@
 # NetScope
 
 本地优先的网络诊断工作台。MyGo v0.11.1 / Go 1.27.3+，首版纯 Native UI。
-当前为开发版本 v0.2.0，不发布、不推送。
+当前为开发版本 v0.3.0，不发布、不推送。
 
 ## 开发
 
@@ -34,3 +34,13 @@ go build -o netscope .
 - P1 结果在内存中，各页保留最近一次运行；P0 会话历史保持原语义。
 
 详见 [P1 设计与边界](docs/P1.md) 及 [验收](docs/QA.md)。
+
+## P2 高级协议诊断
+
+- HTTP Trace：真实 DNS / TCP / TLS / 首字节 / 响应头 / 正文时间轴，HTTP/2 协商及重复请求复用观测。
+- TLS Inspector：验证状态、ALPN、SNI、证书链和证书指纹。
+- Proxy Inspector：显式 HTTP / HTTPS / SOCKS5，直连对照、代理认证、CONNECT 状态、SOCKS5 本地或代理侧目标解析。
+- SSE / WebSocket：实时事件或消息元数据、间隔、关闭与取消；有界读取，不保留正文和消息内容。
+- 代理凭据不持久化，密码在启动后清除；报告不含 URL 查询、用户密码或消息内容。
+
+详见 [P2 设计与边界](docs/P2.md) 及 [验收](docs/QA.md)。

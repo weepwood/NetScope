@@ -20,3 +20,12 @@
 - go test -count=1 ./...、go vet ./...、go test -race ./...、go build -o netscope . 均通过。macOS ARM64 本地开发产物。
 - 不进行公网基准测试、Windows/Linux 实机或签名打包；未完成真实窗口的逐项人工交互测试。Linux ICMP 代码未实测；Windows ICMP 明确返回 Unavailable。
 - 未推送、未发布、不创建远程仓库。
+
+## P2 验收 · v0.3.0
+
+- 43 个顶层测试通过（P0/P1 26 项 + P2 12 项协议内核、5 项 Native UI/任务状态测试）；不依赖公网。
+- 本地 HTTP/HTTPS 测试服务、HTTP/2 协商及实际连接复用、TLS 正常验证和证书失败、重定向禁用、正文限额、超时及取消；HTTP CONNECT、HTTPS 代理、SOCKS5 认证及域名型/数值 IP 型目标请求使用本地协议夹具。
+- SSE 完整事件解析、CR/LF、多 data 字段、限额、实时回调、异常 Content-Type、取消；WebSocket 实际升级、回显、关闭、拒绝。
+- UI 表单校验、跨页取消和互斥、代理密码清除、报告结果选择、五页浅色/深色、800×560 窗口离屏验收。截图位于 build/qa/p2-page-{5,6,7,8,9}-{light,dark}.png，另有 5/7 页 narrow；截图指标使用固定夹具，并非公网实测结果。
+- go test -count=1 ./...、go vet ./...、go test -race -count=1 ./...、go build -o netscope . 通过。
+- 未访问真实公网代理、未完成真实窗口逐项人工操作或 Windows/Linux 实机验证，不进行打包、签名、推送和发布。

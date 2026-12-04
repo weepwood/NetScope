@@ -21,10 +21,11 @@ type workspace struct {
 	report          *diagnostic.Report
 	history         []diagnostic.Report
 	tools           toolState
+	advanced        advancedState
 }
 
 func (a *workspace) start() {
-	if a.running || a.tools.busy {
+	if a.running || a.tools.busy || a.advanced.busy {
 		return
 	}
 	t, err := diagnostic.Parse(a.target)
@@ -63,7 +64,8 @@ func (a *workspace) collect() {
 func (a *workspace) view(c *ui.Context) {
 	a.collect()
 	a.tools.collect()
-	if a.running || a.tools.busy {
+	a.advanced.collect()
+	if a.running || a.tools.busy || a.advanced.busy {
 		c.After(100 * time.Millisecond)
 	}
 	t := c.Theme()
@@ -79,21 +81,34 @@ func (a *workspace) view(c *ui.Context) {
 					ui.SidebarItem(c, "3", navIcons[3], "Connectivity")
 					ui.SidebarItem(c, "4", navIcons[4], "DNS Inspector")
 				})
+				ui.SidebarSection(c, "PROTOCOLS", nil, func() {
+					ui.SidebarItem(c, "5", navIcons[5], "HTTP Trace")
+					ui.SidebarItem(c, "6", navIcons[6], "TLS Inspector")
+					ui.SidebarItem(c, "7", navIcons[7], "Proxy Inspector")
+					ui.SidebarItem(c, "8", navIcons[8], "SSE Inspector")
+					ui.SidebarItem(c, "9", navIcons[9], "WebSocket")
+				})
 				ui.SidebarSection(c, "LIBRARY", nil, func() {
 					ui.SidebarItem(c, "1", navIcons[1], "Session history")
 					ui.SidebarItem(c, "2", navIcons[2], "About")
 				})
 			}).Grow(1).Changed() {
-				if n, err := strconv.Atoi(current); err == nil && n >= 0 && n < 5 {
+				if n, err := strconv.Atoi(current); err == nil && n >= 0 && n < 10 {
 					a.page = n
 				}
 			}
 			ui.Text(c, "LOCAL ONLY").FontSize(10).Bold().TextColor(t.TextMuted)
-			ui.Text(c, "Direct connection · v0.2.0").FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, "Local workspace · v0.3.0").FontSize(11).TextColor(t.TextMuted)
 			if a.running {
 				ui.Text(c, "Diagnostic running").FontSize(11).TextColor(t.Accent)
 				if a.page != 0 && ui.Button(c, "Cancel diagnostic").Clicked() {
 					a.cancel()
+				}
+			}
+			if a.advanced.busy {
+				ui.Text(c, "Protocol task running").FontSize(11).TextColor(t.Accent)
+				if a.page != a.advanced.page && ui.Button(c, "Cancel protocol task").Disabled(a.advanced.canceling).Clicked() {
+					a.advanced.stop()
 				}
 			}
 			if a.tools.busy {
@@ -106,8 +121,8 @@ func (a *workspace) view(c *ui.Context) {
 		ui.Column(c.Key("main")).Grow(1).MinWidth(0).Gap(0).Children(func() {
 			ui.Row(c).Padding(20, 24).BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 				ui.Column(c).Grow(1).Gap(4).Children(func() {
-					ui.Text(c, []string{"Connection diagnostics", "Session history", "About NetScope", "Connectivity", "DNS Inspector"}[a.page]).FontSize(22).Bold()
-					ui.Text(c, []string{"Inspect a real connection, layer by layer.", "Recent runs stay in memory on this device.", "A local-first native network toolkit.", "Measure TCP and ICMP latency, including IPv4 / IPv6.", "Compare system and explicit DNS resolvers."}[a.page]).FontSize(12).TextColor(t.TextMuted)
+					ui.Text(c, []string{"Connection diagnostics", "Session history", "About NetScope", "Connectivity", "DNS Inspector", "HTTP Trace", "TLS Inspector", "Proxy Inspector", "SSE Inspector", "WebSocket Inspector"}[a.page]).FontSize(22).Bold()
+					ui.Text(c, []string{"Inspect a real connection, layer by layer.", "Recent runs stay in memory on this device.", "A local-first native network toolkit.", "Measure TCP and ICMP latency, including IPv4 / IPv6.", "Compare system and explicit DNS resolvers.", "Inspect request phases, body transfer and connection reuse.", "Inspect a verified TLS handshake and peer certificates.", "Compare direct and explicit proxy connections.", "Observe event arrival and gaps without retaining payloads.", "Inspect upgrade, message timing and peer closure."}[a.page]).FontSize(12).TextColor(t.TextMuted)
 				})
 			})
 			switch a.page {
@@ -119,11 +134,13 @@ func (a *workspace) view(c *ui.Context) {
 				a.connectivity(c)
 			case 4:
 				a.dnsView(c)
+			case 5, 6, 7, 8, 9:
+				a.advancedView(c, a.page)
 			case 2:
 				ui.Scroll(c).Grow(1).Padding(24).Gap(16).Children(func() {
-					ui.Text(c, "NetScope 0.2.0 · MyGo Native UI").FontSize(18).Bold()
+					ui.Text(c, "NetScope 0.3.0 · MyGo Native UI").FontSize(18).Bold()
 					ui.Text(c, "DNS, TCP, TLS and HTTP/1.1 are measured on a direct connection. TLS certificates are verified. No redirect or response body is fetched; any valid HTTP status proves a response, not application health.")
-					ui.Text(c, "No proxy, system settings changes, background tracking, telemetry or persistent history in this version. A connection diagnostic has a 15-second deadline; repeated probes have per-attempt deadlines. ICMP uses system ping on macOS/Linux.")
+					ui.Text(c, "Explicit HTTP/HTTPS/SOCKS5 proxies are supported in protocol inspectors; no system settings changes, background tracking, telemetry or persistent history. A connection diagnostic has a 15-second deadline; repeated probes have per-attempt deadlines. ICMP uses system ping on macOS/Linux.")
 					ui.Text(c, "Use only endpoints you are authorized to test. Avoid URLs containing sensitive path or query values.")
 				})
 			}
@@ -136,22 +153,22 @@ func (a *workspace) diagnostics(c *ui.Context) {
 		ui.Column(c).Padding(16).Gap(12).Radius(10).Background(t.Surface).Border(1, t.Border).Children(func() {
 			ui.Text(c, "TARGET").FontSize(11).Bold().TextColor(t.TextMuted)
 			ui.Row(c).Gap(10).Children(func() {
-				submit := ui.TextInput(c.Key("target"), &a.target).Label("Target URL").Placeholder("example.com or https://host:443").MaxLength(4096).Grow(1).Disabled(a.running || a.tools.busy).Submitted()
+				submit := ui.TextInput(c.Key("target"), &a.target).Label("Target URL").Placeholder("example.com or https://host:443").MaxLength(4096).Grow(1).Disabled(a.running || a.tools.busy || a.advanced.busy).Submitted()
 				if a.running {
 					if ui.Button(c.Key("cancel"), "Cancel").Clicked() {
 						a.cancel()
 						a.message = "Canceling…"
 					}
 				} else {
-					clicked := ui.PrimaryButton(c.Key("run"), "Run diagnostic").Disabled(a.tools.busy).Clicked()
-					if clicked || (submit && !a.tools.busy) {
+					clicked := ui.PrimaryButton(c.Key("run"), "Run diagnostic").Disabled(a.tools.busy || a.advanced.busy).Clicked()
+					if clicked || (submit && !a.tools.busy && !a.advanced.busy) {
 						a.start()
 					}
 				}
 			})
 			ui.Row(c).Gap(12).Children(func() {
 				ui.Text(c, "Address family").FontSize(12).TextColor(t.TextMuted)
-				ui.Segmented(c.Key("family"), &a.family, "Auto", "IPv4", "IPv6").Label("Address family").Disabled(a.running || a.tools.busy)
+				ui.Segmented(c.Key("family"), &a.family, "Auto", "IPv4", "IPv6").Label("Address family").Disabled(a.running || a.tools.busy || a.advanced.busy)
 				ui.Spacer(c)
 				ui.Text(c, "15 s timeout").FontSize(11).TextColor(t.TextMuted)
 			})
@@ -264,6 +281,7 @@ func main() {
 		log.Fatal(err)
 	}
 	state.tools.stop()
+	state.advanced.stop()
 	if state.cancel != nil {
 		state.cancel()
 	}
