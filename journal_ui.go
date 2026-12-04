@@ -21,6 +21,12 @@ import (
 
 type libraryState struct {
 	store                                    *journal.Store
+	db                                       *journalWorker
+	refreshPending, refreshAgain             bool
+	retentionPending, clearPending           bool
+	refreshGeneration                        uint64
+	taskPending                              bool
+	deletingTasks                            map[int64]bool
 	scheduler                                monitor.Scheduler
 	tasks                                    []journal.Task
 	selectedTask                             int64
@@ -52,12 +58,22 @@ func dbContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), 2*time.Second)
 }
 func (a *workspace) manualBusy() bool {
-	return a.sessions.busy || a.running || a.tools.busy || a.advanced.busy || a.network.busy || a.storageBusy()
+	return a.sessions.busy || a.running || a.tools.busy || a.advanced.busy || a.network.busy || a.storageBusy() || a.library.db != nil && a.library.db.WritesPending() > 0
 }
 func (a *workspace) monitorBusy() bool { return a.library.scheduler.Active() != 0 }
 func (a *workspace) anyBusy() bool     { return a.manualBusy() || a.monitorBusy() }
 func (l *libraryState) init(s *journal.Store) {
+	oldStore := l.store
+	if l.db == nil || oldStore != s {
+		l.closeDB()
+		if s != nil {
+			l.db = newJournalWorker(s)
+		} else {
+			l.db = nil
+		}
+	}
 	l.store = s
+
 	l.interval = "60"
 	l.slow = "1000"
 	l.dirty = true
@@ -86,7 +102,94 @@ func (l *libraryState) init(s *journal.Store) {
 	if len(l.tasks) > 0 {
 		l.selectedTask = l.tasks[0].ID
 	}
-	l.refresh()
+	l.refreshSync()
+}
+func (l *libraryState) closeDB() {
+	if l.db != nil {
+		l.db.Close()
+	}
+}
+
+type libraryInitSnapshot struct {
+	tasks []journal.Task
+	days  int
+	prefs journal.Preferences
+}
+
+func (l *libraryState) initAsync(store *journal.Store, done func(journal.Preferences, error)) {
+	old := l.store
+	if l.db == nil || old != store {
+		l.closeDB()
+		if store != nil {
+			l.db = newJournalWorker(store)
+		} else {
+			l.db = nil
+		}
+	}
+	l.store = store
+	l.interval = "60"
+	l.slow = "1000"
+	l.dirty = true
+	l.nextPrune = time.Now().Add(time.Hour)
+	if store == nil {
+		if done != nil {
+			done(journal.DefaultPreferences(), errors.New("local database unavailable"))
+		}
+		return
+	}
+	job := journalJob{kind: "reload workspace after restore", timeout: 8 * time.Second, run: func(ctx context.Context, s *journal.Store) (any, error) {
+		tasks, e := s.Tasks(ctx)
+		if e != nil {
+			return nil, e
+		}
+		days, e := s.Retention(ctx)
+		if e != nil {
+			return nil, e
+		}
+		prefs, e := s.Preferences(ctx)
+		if e != nil {
+			return nil, e
+		}
+		return libraryInitSnapshot{tasks: tasks, days: days, prefs: prefs}, nil
+	}}
+	job.apply = func(value any, e error) {
+		if e != nil {
+			l.fail(e)
+			if done != nil {
+				done(journal.DefaultPreferences(), e)
+			}
+			return
+		}
+		v, ok := value.(libraryInitSnapshot)
+		if !ok {
+			err := errors.New("invalid restored workspace snapshot")
+			l.fail(err)
+			if done != nil {
+				done(journal.DefaultPreferences(), err)
+			}
+			return
+		}
+		l.tasks = v.tasks
+		l.days = v.days
+		for i, n := range []int{7, 30, 90} {
+			if n == l.days {
+				l.retentionChoice = i
+			}
+		}
+		if len(l.tasks) > 0 {
+			l.selectedTask = l.tasks[0].ID
+		}
+		l.refresh()
+		if done != nil {
+			done(v.prefs, nil)
+		}
+	}
+	if e := l.db.submitOrError(job); e != nil {
+		l.fail(e)
+		if done != nil {
+			done(journal.DefaultPreferences(), e)
+		}
+	}
 }
 func (l *libraryState) fail(e error) {
 	if e != nil {
@@ -97,29 +200,54 @@ func (l *libraryState) save(records []journal.Record) error {
 	if l.store == nil || l.historyDisabled {
 		return nil
 	}
-	ctx, cancel := dbContext()
-	defer cancel()
-	_, e := l.store.Insert(ctx, records)
-	if e != nil {
+	if l.db == nil {
+		return errors.New("local database worker unavailable")
+	}
+	snapshot := append([]journal.Record(nil), records...)
+	for i := range snapshot {
+		if snapshot[i].LatencyMS != nil {
+			v := *snapshot[i].LatencyMS
+			snapshot[i].LatencyMS = &v
+		}
+	}
+	l.refreshGeneration++
+	if l.refreshPending {
+		l.refreshAgain = true
+	}
+	l.dirty = true
+	job := journalJob{kind: "insert records", write: true, run: func(ctx context.Context, s *journal.Store) (any, error) { return s.Insert(ctx, snapshot) }}
+	job.apply = func(_ any, e error) {
+		if e != nil {
+			l.fail(e)
+			return
+		}
+		l.confirmClear = false
+		l.dirty = true
+	}
+	if e := l.db.submitOrError(job); e != nil {
 		l.fail(e)
 		return e
 	}
-	l.dirty = true
-	l.confirmClear = false
 	return nil
 }
 
-var kinds = []string{"", "Diagnostics", "TCP", "ICMP", "DNS", "HTTP", "TLS", "Proxy", "SSE", "WebSocket", "Monitor TCP", "Monitor HTTP", "Route Trace", "Download", "Upload", "Stability", "IP Inspector", "TCP Hold"}
+var kinds = []string{"", "Diagnostics", "TCP", "ICMP", "DNS", "HTTP", "TLS", "Proxy", "SSE", "WebSocket", "Monitor TCP", "Monitor HTTP", "Route Trace", "Download", "Upload", "Stability", "IP Inspector", "TCP Hold", "Network Lab"}
 var states = []string{"", "OK", "Failed", "Partial", "Canceled", "Unavailable"}
 
 func (l *libraryState) filter() journal.Filter {
 	return journal.Filter{Search: l.appliedSearch, Kind: kinds[l.filterKind], State: states[l.filterState], BeforeID: l.before, Limit: journal.PageSize + 1}
 }
-func (l *libraryState) refresh() {
+
+type libraryRefreshSnapshot struct {
+	records, series []journal.Record
+	latest          map[int64]journal.Record
+	count           int
+}
+
+func (l *libraryState) refreshSync() {
 	if l.store == nil {
 		return
 	}
-	l.nextRefresh = time.Now().Add(2 * time.Second)
 	ctx, cancel := dbContext()
 	defer cancel()
 	records, e := l.store.Query(ctx, l.filter())
@@ -145,18 +273,87 @@ func (l *libraryState) refresh() {
 		l.fail(e)
 		return
 	}
-	l.latest = latest
-	l.count = count
-	l.hasNext = len(records) > journal.PageSize
+	l.applyRefresh(libraryRefreshSnapshot{records: records, series: series, latest: latest, count: count})
+}
+func (l *libraryState) applyRefresh(v libraryRefreshSnapshot) {
+	l.latest = v.latest
+	l.count = v.count
+	l.hasNext = len(v.records) > journal.PageSize
 	if l.hasNext {
-		records = records[:journal.PageSize]
+		v.records = v.records[:journal.PageSize]
 	}
-	l.records = records
-	l.series = series
+	l.records = v.records
+	l.series = v.series
 	l.dirty = false
 	l.nextRefresh = time.Time{}
 }
+func (l *libraryState) refresh() {
+	if l.store == nil || l.db == nil {
+		return
+	}
+	l.refreshGeneration++
+	if l.refreshPending {
+		l.refreshAgain = true
+		return
+	}
+	l.refreshPending = true
+	generation := l.refreshGeneration
+	filter := l.filter()
+	selected := l.selectedTask
+	l.nextRefresh = time.Now().Add(2 * time.Second)
+	job := journalJob{kind: "history snapshot", timeout: 5 * time.Second, run: func(ctx context.Context, s *journal.Store) (any, error) {
+		records, e := s.Query(ctx, filter)
+		if e != nil {
+			return nil, e
+		}
+		count, e := s.Count(ctx)
+		if e != nil {
+			return nil, e
+		}
+		var series []journal.Record
+		if selected > 0 {
+			series, e = s.Series(ctx, selected, 120)
+			if e != nil {
+				return nil, e
+			}
+		}
+		latest, e := s.LatestTasks(ctx)
+		if e != nil {
+			return nil, e
+		}
+		return libraryRefreshSnapshot{records: records, series: series, latest: latest, count: count}, nil
+	}}
+	job.apply = func(value any, e error) {
+		l.refreshPending = false
+		if generation != l.refreshGeneration || l.refreshAgain {
+			l.refreshAgain = false
+			l.refresh()
+			return
+		}
+		if e != nil {
+			l.fail(e)
+			l.dirty = true
+			l.nextRefresh = time.Now().Add(5 * time.Second)
+			return
+		}
+		snapshot, ok := value.(libraryRefreshSnapshot)
+		if !ok {
+			l.fail(errors.New("invalid history snapshot"))
+			return
+		}
+		l.applyRefresh(snapshot)
+	}
+	if e := l.db.submitOrError(job); e != nil {
+		l.refreshPending = false
+		l.fail(e)
+		l.nextRefresh = time.Now().Add(2 * time.Second)
+	}
+}
+
 func (l *libraryState) addTask() {
+	if l.taskPending || l.store == nil {
+		return
+	}
 	interval, e := strconv.Atoi(strings.TrimSpace(l.interval))
 	if e != nil {
 		l.notice = "Invalid interval"
@@ -172,49 +369,74 @@ func (l *libraryState) addTask() {
 		l.notice = e.Error()
 		return
 	}
-	ctx, cancel := dbContext()
-	defer cancel()
-	id, e := l.store.AddTask(ctx, t)
-	if e != nil {
-		l.fail(e)
-		return
+	l.taskPending = true
+	job := journalJob{kind: "add monitor", write: true, run: func(ctx context.Context, s *journal.Store) (any, error) { return s.AddTask(ctx, t) }}
+	job.apply = func(value any, e error) {
+		l.taskPending = false
+		if e != nil {
+			l.fail(e)
+			return
+		}
+		id, ok := value.(int64)
+		if !ok {
+			l.fail(errors.New("invalid monitor ID"))
+			return
+		}
+		t.ID = id
+		l.tasks = append(l.tasks, t)
+		l.selectedTask = id
+		l.name = ""
+		l.target = ""
+		l.notice = "Monitor added (paused)"
+		l.dirty = true
 	}
-	t.ID = id
-	l.tasks = append(l.tasks, t)
-	l.selectedTask = id
-	l.name = ""
-	l.target = ""
-	l.notice = "Monitor added (paused)"
-	l.dirty = true
+	if e := l.db.submitOrError(job); e != nil {
+		l.taskPending = false
+		l.fail(e)
+	}
 }
 func (l *libraryState) deleteTask(id int64) {
-	if l.scheduler.Active() == id {
+	if l.scheduler.Active() == id || l.store == nil {
 		return
 	}
-	ctx, cancel := dbContext()
-	defer cancel()
-	if e := l.store.DeleteTask(ctx, id); e != nil {
+	if l.deletingTasks == nil {
+		l.deletingTasks = map[int64]bool{}
+	}
+	if l.deletingTasks[id] {
+		return
+	}
+	l.deletingTasks[id] = true
+	job := journalJob{kind: "delete monitor", write: true, run: func(ctx context.Context, s *journal.Store) (any, error) { return nil, s.DeleteTask(ctx, id) }}
+	job.apply = func(_ any, e error) {
+		delete(l.deletingTasks, id)
+		if e != nil {
+			l.fail(e)
+			return
+		}
+		l.scheduler.Pause(id)
+		for i, t := range l.tasks {
+			if t.ID == id {
+				l.tasks = append(l.tasks[:i], l.tasks[i+1:]...)
+				break
+			}
+		}
+		if l.selectedTask == id {
+			l.selectedTask = 0
+			l.series = nil
+			if len(l.tasks) > 0 {
+				l.selectedTask = l.tasks[0].ID
+			}
+		}
+		l.confirmDelete = 0
+		l.notice = "Monitor removed; existing observations retained"
+		l.dirty = true
+	}
+	if e := l.db.submitOrError(job); e != nil {
+		delete(l.deletingTasks, id)
 		l.fail(e)
-		return
 	}
-	l.scheduler.Pause(id)
-	for i, t := range l.tasks {
-		if t.ID == id {
-			l.tasks = append(l.tasks[:i], l.tasks[i+1:]...)
-			break
-		}
-	}
-	if l.selectedTask == id {
-		l.selectedTask = 0
-		l.series = nil
-		if len(l.tasks) > 0 {
-			l.selectedTask = l.tasks[0].ID
-		}
-	}
-	l.confirmDelete = 0
-	l.notice = "Monitor removed; existing observations retained"
-	l.dirty = true
 }
+
 func (l *libraryState) applyFilters() {
 	l.appliedSearch = strings.TrimSpace(l.search)
 	l.before = 0
@@ -237,7 +459,7 @@ func (l *libraryState) recordDiagnostic(r diagnostic.Report) {
 	if r.StatusCode == 0 && state == "OK" {
 		state = "Unavailable"
 	}
-	record := journal.Record{At: r.Started, Kind: "Diagnostics", Target: r.Target, Route: string(r.Family), State: state, LatencyMS: journal.MS(r.Total), HTTPStatus: r.StatusCode, Note: strings.Join(notes, " · "), Attempts: 1}
+	record := journal.Record{At: r.Started, Kind: "Diagnostics", Target: r.Target, Route: r.FamilyLabel(), State: state, LatencyMS: journal.MS(r.Total), HTTPStatus: r.StatusCode, Note: strings.Join(notes, " · "), Attempts: 1}
 	if state == "OK" {
 		record.Success = 1
 	}
@@ -800,15 +1022,27 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 						return
 					}
 					l.confirmRetention = 0
-					ctx, cancel := dbContext()
-					e := l.store.SetRetention(ctx, days, time.Now())
-					cancel()
-					if e != nil {
-						l.fail(e)
-					} else {
+					if l.retentionPending {
+						return
+					}
+					l.retentionPending = true
+					at := time.Now()
+					job := journalJob{kind: "set history retention", write: true, run: func(ctx context.Context, store *journal.Store) (any, error) {
+						return nil, store.SetRetention(ctx, days, at)
+					}}
+					job.apply = func(_ any, e error) {
+						l.retentionPending = false
+						if e != nil {
+							l.fail(e)
+							return
+						}
 						l.days = days
 						l.notice = "Retention updated; expired records removed"
 						l.applyFilters()
+					}
+					if e := l.db.submitOrError(job); e != nil {
+						l.retentionPending = false
+						l.fail(e)
 					}
 				}
 				ui.Textf(c, a.tr("Current %d days"), l.days).FontSize(11)
@@ -829,16 +1063,25 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 					if ui.Button(c, a.tr("Cancel clear")).Clicked() {
 						l.confirmClear = false
 					}
-					if ui.Button(c, a.tr("Confirm clear")).Disabled(a.anyBusy() || l.scheduler.EnabledCount() > 0).Clicked() {
-						ctx, cancel := dbContext()
-						e := l.store.Clear(ctx)
-						cancel()
-						if e != nil {
-							l.fail(e)
-						} else {
+					if ui.Button(c, a.tr("Confirm clear")).Disabled(a.anyBusy() || l.scheduler.EnabledCount() > 0 || l.clearPending).Clicked() {
+						if l.clearPending {
+							return
+						}
+						l.clearPending = true
+						job := journalJob{kind: "clear observations", write: true, run: func(ctx context.Context, store *journal.Store) (any, error) { return nil, store.Clear(ctx) }}
+						job.apply = func(_ any, e error) {
+							l.clearPending = false
+							if e != nil {
+								l.fail(e)
+								return
+							}
 							l.confirmClear = false
 							l.notice = "All saved observations cleared"
 							l.applyFilters()
+						}
+						if e := l.db.submitOrError(job); e != nil {
+							l.clearPending = false
+							l.fail(e)
 						}
 					}
 				})

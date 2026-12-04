@@ -1,7 +1,7 @@
 # NetScope
 
 本地优先的网络诊断工作台。MyGo v0.11.1 / Go 1.27.3+，首版纯 Native UI。
-当前为开发版本 v0.12.0，不发布、不推送。
+当前为开发版本 v0.13.0，不发布、不推送。
 
 ## 开发
 
@@ -122,3 +122,8 @@ P9 补充：DNS Inspector 支持显式 DoH/DoT 与地址集合对照；Connectiv
 - QUIC 连接统计快照、DNSSEC DO 证据与有界 TTL 多轮观测、DNS CNAME 链严格校验。
 - 归档计划复用（重新授权）、受控 HTTP/3 停顿和 TCP 重置验收、QUIC 重复连接资源检查。
 - 详见 [P11](docs/P11.md)。独立 DNSSEC 验证、完整多跳与长时测试仍待完成；数据 schema 保持 v4。
+
+## P12 深度工程审查
+
+- DNSSEC 正向答案本地信任链验证、loopback QUIC 故障实验、Happy Eyeballs 双栈连接、SQLite 后台 worker 与有界关闭排空。
+- 详见 [P12](docs/P12.md)。NSEC/NSEC3 否定证明与 RFC 5011 自动根锚更新仍未实现。

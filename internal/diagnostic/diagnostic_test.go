@@ -8,17 +8,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 func TestParse(t *testing.T) {
-	for _, v := range []string{"example.com", "http://localhost:8080/path", "::1", "https://[::1]:443"} {
+	for _, v := range []string{"example.com", "http://localhost:8080/path", "::1", "https://[::1]:443", "https://例え.テスト"} {
 		if _, e := Parse(v); e != nil {
 			t.Errorf("%s: %v", v, e)
 		}
 	}
-	for _, v := range []string{"", "ftp://example.com", "https://u:p@example.com", "https://example.com:65536", "https://example.com:", "https://example.com/#x", "https://"} {
+	for _, v := range []string{"", "ftp://example.com", "https://u:p@example.com", "https://example.com:65536", "https://example.com:", "https://example.com/#x", "https://example.com/#", "https://"} {
 		if _, e := Parse(v); e == nil {
 			t.Errorf("accepted %q", v)
 		}
@@ -145,6 +146,71 @@ func TestMalformedHTTPResponseRedaction(t *testing.T) {
 	target, _ := Parse("http://" + l.Addr().String())
 	r := (Engine{}).Run(context.Background(), target, Auto)
 	if r.Steps[3].State != "Failed" || strings.Contains(r.Text(), "private-upstream-token") {
+		t.Fatal(r.Text())
+	}
+}
+
+func TestHappyEyeballsStaggersAndCancelsLateSockets(t *testing.T) {
+	ips := []net.IPAddr{{IP: net.ParseIP("2001:db8::1")}, {IP: net.ParseIP("192.0.2.10")}, {IP: net.ParseIP("192.0.2.10")}}
+	var mu sync.Mutex
+	var peers []net.Conn
+	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		if network == "tcp6" {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		left, right := net.Pipe()
+		mu.Lock()
+		peers = append(peers, right)
+		mu.Unlock()
+		return left, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	conn, attempts, e := dialResolved(ctx, ips, "443", Auto, dial)
+	if e != nil || conn == nil || attempts != 2 {
+		t.Fatalf("conn=%v attempts=%d err=%v", conn, attempts, e)
+	}
+	if elapsed := time.Since(start); elapsed < 200*time.Millisecond || elapsed > time.Second {
+		t.Fatalf("unexpected stagger duration %s", elapsed)
+	}
+	_ = conn.Close()
+	mu.Lock()
+	for _, p := range peers {
+		_ = p.Close()
+	}
+	mu.Unlock()
+}
+func TestHappyEyeballsFamilyFilterAndDedup(t *testing.T) {
+	ips := []net.IPAddr{{IP: net.ParseIP("2001:db8::1")}, {IP: net.ParseIP("192.0.2.10")}, {IP: net.ParseIP("192.0.2.10")}}
+	got := orderedAddresses(ips, IPv4)
+	if len(got) != 1 || got[0].IP.To4() == nil {
+		t.Fatal(got)
+	}
+	got = orderedAddresses(ips, IPv6)
+	if len(got) != 1 || got[0].IP.To4() != nil {
+		t.Fatal(got)
+	}
+}
+func TestDiagnosticReportDistinguishesConnectedFamily(t *testing.T) {
+	listener, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer listener.Close()
+	go func() {
+		c, e := listener.Accept()
+		if e == nil {
+			c.Close()
+		}
+	}()
+	target, e := Parse("http://" + listener.Addr().String())
+	if e != nil {
+		t.Fatal(e)
+	}
+	r := (Engine{}).Run(context.Background(), target, Auto)
+	if r.Steps[1].State != "OK" || r.Family != Auto || r.ConnectedFamily != IPv4 {
 		t.Fatal(r.Text())
 	}
 }

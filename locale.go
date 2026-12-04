@@ -177,7 +177,7 @@ var zh = map[string]string{
 	"Local database unavailable": "本地数据库不可用",
 	"Local interfaces":           "本地网络接口",
 	"Local summaries only · up to 10,000 records · applying a shorter retention deletes expired records. Exports are separate files.": "仅保存本地摘要 · 最多 10,000 条 · 缩短保留期限会删除过期记录。导出文件独立保存。",
-	"Local workspace · v0.12.0": "本地工作台 · v0.12.0",
+	"Local workspace · v0.13.0": "本地工作台 · v0.13.0",
 	"Logical JSON backups contain local history, monitor definitions and preferences. They are not encrypted.": "JSON 逻辑备份包含本地历史、监控定义和偏好设置，未加密。",
 	"MAX":      "最大值",
 	"MEAN":     "平均值",

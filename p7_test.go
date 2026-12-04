@@ -237,6 +237,8 @@ func TestMonitorZoomWindow(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
+	waitDB(t, a)
+	refreshDB(t, a)
 	tt := ui.NewTester(a.view, 1050, 960)
 	if e := tt.Click("2×"); e != nil {
 		t.Fatal(e)

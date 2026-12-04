@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/url"
@@ -17,7 +18,8 @@ const analysisPage = 15
 
 type analysisState struct {
 	refreshed                             time.Time
-	loaded                                bool
+	loaded, loading, saving               bool
+	deleting                              map[int64]bool
 	presets                               []journal.TargetPreset
 	records                               []journal.Record
 	recent                                []string
@@ -77,58 +79,83 @@ func recentOrigin(r journal.Record) string {
 }
 func (a *workspace) refreshAnalysis() {
 	s := &a.analysis
-	if a.library.store == nil || a.storageBusy() {
+	if a.library.store == nil || a.storageBusy() || s.loading {
 		return
 	}
-	s.loaded = true // one initial attempt; explicit refresh after a failure
+	s.loaded = true
+	s.loading = true
 	s.records = nil
 	s.presets = nil
 	s.recent = nil
 	s.refreshed = time.Time{}
-	ctx, cancel := dbContext()
-	defer cancel()
-	presets, e := a.library.store.Presets(ctx)
-	if e != nil {
-		s.notice = e.Error()
-		return
-	}
-	rows, e := a.library.store.Query(ctx, journal.Filter{Limit: 1000})
-	if e != nil {
-		s.notice = e.Error()
-		return
-	}
-	s.refreshed = time.Now()
-	s.presets = presets
-	s.records = rows
-	s.recent = nil
-	seen := map[string]bool{}
-	for _, r := range rows {
-		v := recentOrigin(r)
-		if v != "" && !seen[v] && len(s.recent) < 12 {
-			s.recent = append(s.recent, v)
-			seen[v] = true
+	job := journalJob{kind: "load analysis", timeout: 6 * time.Second, run: func(ctx context.Context, store *journal.Store) (any, error) {
+		presets, e := store.Presets(ctx)
+		if e != nil {
+			return nil, e
 		}
-	}
-	exists := func(id int64) bool {
+		rows, e := store.Query(ctx, journal.Filter{Limit: 1000})
+		if e != nil {
+			return nil, e
+		}
+		return struct {
+			presets []journal.TargetPreset
+			rows    []journal.Record
+		}{presets, rows}, nil
+	}}
+	job.apply = func(value any, e error) {
+		s.loading = false
+		if e != nil {
+			s.notice = e.Error()
+			return
+		}
+		snapshot, ok := value.(struct {
+			presets []journal.TargetPreset
+			rows    []journal.Record
+		})
+		if !ok {
+			s.notice = "Invalid analysis snapshot"
+			return
+		}
+		rows := snapshot.rows
+		s.refreshed = time.Now()
+		s.presets = snapshot.presets
+		s.records = rows
+		s.recent = nil
+		seen := map[string]bool{}
 		for _, r := range rows {
-			if r.ID == id {
-				return true
+			v := recentOrigin(r)
+			if v != "" && !seen[v] && len(s.recent) < 12 {
+				s.recent = append(s.recent, v)
+				seen[v] = true
 			}
 		}
-		return false
+		exists := func(id int64) bool {
+			for _, r := range rows {
+				if r.ID == id {
+					return true
+				}
+			}
+			return false
+		}
+		if !exists(s.baseline) {
+			s.baseline = 0
+		}
+		if !exists(s.candidate) {
+			s.candidate = 0
+		}
+		if !exists(s.selected) {
+			s.selected = 0
+		}
+		s.offset = 0
+		s.notice = ""
 	}
-	if !exists(s.baseline) {
-		s.baseline = 0
+	if e := a.library.db.submitOrError(job); e != nil {
+		s.loading = false
+		s.loaded = false
+		s.notice = e.Error()
 	}
-	if !exists(s.candidate) {
-		s.candidate = 0
-	}
-	if !exists(s.selected) {
-		s.selected = 0
-	}
-	s.offset = 0
-	s.notice = ""
 }
+
 func (a *workspace) openAnalysis(kind, target string) {
 	a.navigate(analysisPage)
 	a.analysis.host = recordHost(kind, target)
@@ -141,19 +168,29 @@ func (a *workspace) openAnalysis(kind, target string) {
 }
 func (a *workspace) savePreset() {
 	s := &a.analysis
-	if a.anyBusy() || a.closing || a.library.store == nil {
+	if a.anyBusy() || a.closing || a.library.store == nil || s.saving {
 		return
 	}
-	ctx, cancel := dbContext()
-	defer cancel()
-	if _, e := a.library.store.AddPreset(ctx, journal.TargetPreset{Name: s.name, Origin: s.origin, Family: s.family, Deadline: s.deadline}); e != nil {
+	p := journal.TargetPreset{Name: s.name, Origin: s.origin, Family: s.family, Deadline: s.deadline}
+	s.saving = true
+	job := journalJob{kind: "save target preset", write: true, run: func(ctx context.Context, store *journal.Store) (any, error) { return store.AddPreset(ctx, p) }}
+	job.apply = func(_ any, e error) {
+		s.saving = false
+		if e != nil {
+			s.notice = e.Error()
+			return
+		}
+		s.name = ""
+		s.loaded = false
+		s.notice = "Target saved"
+		a.refreshAnalysis()
+	}
+	if e := a.library.db.submitOrError(job); e != nil {
+		s.saving = false
 		s.notice = e.Error()
-		return
 	}
-	s.name = ""
-	a.refreshAnalysis()
-	s.notice = "Target saved"
 }
+
 func (a *workspace) applyPreset(p journal.TargetPreset, page int) {
 	if a.anyBusy() || a.closing || p.Family < 0 || p.Family > 2 || p.Deadline < 0 || p.Deadline > 2 {
 		return
@@ -195,7 +232,7 @@ func (a *workspace) analysisView(c *ui.Context) {
 		ui.Row(c).Gap(8).Wrap().Children(func() {
 			ui.Segmented(c.Key("analysis-tab"), &s.tab, a.tr("Targets"), a.tr("Related evidence"), a.tr("A/B comparison")).Label(a.tr("Analysis view"))
 			ui.Spacer(c)
-			if ui.Button(c, a.tr("Refresh evidence")).Disabled(a.storageBusy() || a.library.store == nil).Clicked() {
+			if ui.Button(c, a.tr("Refresh evidence")).Disabled(a.storageBusy() || s.loading || a.library.store == nil).Clicked() {
 				a.refreshAnalysis()
 			}
 		})
@@ -222,7 +259,7 @@ func (a *workspace) analysisView(c *ui.Context) {
 func (a *workspace) targetsView(c *ui.Context) {
 	s := &a.analysis
 	t := c.Theme()
-	locked := a.anyBusy() || a.closing
+	locked := a.anyBusy() || a.closing || s.loading
 	ui.Column(c).Padding(14).Gap(9).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Children(func() {
 		ui.Text(c, a.tr("Saved targets")).FontSize(16).Bold()
 		ui.Text(c, a.tr("Explicit presets are saved locally. No path, query, credentials or proxy settings.")).FontSize(11).TextColor(t.TextMuted)
@@ -260,14 +297,28 @@ func (a *workspace) targetsView(c *ui.Context) {
 					if s.remove != p.ID {
 						s.remove = p.ID
 					} else {
-						ctx, cancel := dbContext()
-						e := a.library.store.DeletePreset(ctx, p.ID)
-						cancel()
-						s.remove = 0
-						if e != nil {
-							s.notice = e.Error()
-						} else {
-							a.refreshAnalysis()
+						if s.deleting == nil {
+							s.deleting = map[int64]bool{}
+						}
+						if !s.deleting[p.ID] {
+							s.deleting[p.ID] = true
+							id := p.ID
+							job := journalJob{kind: "delete target preset", write: true, run: func(ctx context.Context, store *journal.Store) (any, error) { return nil, store.DeletePreset(ctx, id) }}
+							job.apply = func(_ any, e error) {
+								delete(s.deleting, id)
+								s.remove = 0
+								if e != nil {
+									s.notice = e.Error()
+									return
+								}
+								s.loaded = false
+								a.refreshAnalysis()
+							}
+							if e := a.library.db.submitOrError(job); e != nil {
+								delete(s.deleting, id)
+								s.remove = 0
+								s.notice = e.Error()
+							}
 						}
 					}
 				}

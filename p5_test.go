@@ -63,6 +63,7 @@ func TestSettingsBackupRestoreUI(t *testing.T) {
 	if e := l.save([]journal.Record{{Kind: "TCP", Target: "before", State: "OK"}}); e != nil {
 		t.Fatal(e)
 	}
+	waitDB(t, a)
 	tt := ui.NewTester(a.view, 1050, 720)
 	if e := tt.Click("Create backup"); e != nil {
 		t.Fatal(e)

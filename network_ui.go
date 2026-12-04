@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"netscope/internal/journal"
 	"netscope/internal/network"
+	"netscope/internal/networklab"
 )
 
 type networkEvent struct {
@@ -19,6 +20,7 @@ type networkEvent struct {
 	point    *network.Point
 	label    string
 	ip       *network.IPReport
+	lab      *networklab.QUICLabReport
 	done     bool
 	err      error
 }
@@ -47,6 +49,9 @@ type networkState struct {
 	local                               []network.Address
 	localLoaded                         bool
 	message                             [3]string
+	labLoss, labDelay, labJitter        int
+	labReport                           *networklab.QUICLabReport
+	labRunning                          bool
 }
 
 func (s *networkState) config() network.TransferConfig {
@@ -144,6 +149,25 @@ func (s *networkState) start(page int) {
 		}()
 	}
 }
+func (a *workspace) startFaultLab() {
+	s := &a.network
+	if s.busy || a.closing {
+		return
+	}
+	loss := []float64{0, 1, 3, 5}[selectedIndex(s.labLoss, 4)]
+	delay := []time.Duration{0, 10, 30, 60}[selectedIndex(s.labDelay, 4)] * time.Millisecond
+	jitter := []time.Duration{0, 5, 15, 30}[selectedIndex(s.labJitter, 4)] * time.Millisecond
+	cfg := networklab.FaultConfig{LossPercent: loss, Delay: delay, Jitter: jitter, Seed: 20261204, MaxPackets: networklab.DefaultMaxPackets, MaxBytes: networklab.DefaultMaxBytes, QueueDepth: networklab.DefaultQueueDepth}
+	s.labReport = nil
+	s.labRunning = true
+	ctx, cancel, ch := s.begin(12)
+	go func() {
+		defer cancel()
+		r, e := networklab.RunQUIC(ctx, cfg, 5*time.Second)
+		ch <- networkEvent{lab: &r}
+		ch <- networkEvent{done: true, err: e}
+	}()
+}
 func (a *workspace) collectNetwork() {
 	s := &a.network
 	if !s.busy {
@@ -173,7 +197,31 @@ func (a *workspace) collectNetwork() {
 				s.ip = e.ip
 				a.library.save([]journal.Record{{At: time.Now(), Kind: "IP Inspector", Target: e.ip.Provider, Route: "Direct", State: journal.State(e.ip.State), Note: "Provider observation; IP/ASN/organization not persisted"}})
 			}
+			if e.lab != nil {
+				s.labReport = e.lab
+				p := e.lab.Protocol
+				state := p.State
+				if p.HTTPVersion != "HTTP/3.0" {
+					state = "Failed"
+				}
+				rtt := "—"
+				sent, lost := uint64(0), uint64(0)
+				if p.QUIC != nil {
+					rtt = ms(p.QUIC.SmoothedRTT)
+					sent = p.QUIC.PacketsSent
+					lost = p.QUIC.PacketsLost
+				}
+				note := fmt.Sprintf("HTTP/3 %s · QUIC RTT %s · QUIC packets %d sent / %d declared lost · relay c2s %d/%d, s2c %d/%d · local only", p.HTTPVersion, rtt, sent, lost, e.lab.Relay.ClientToServer.Forwarded, e.lab.Relay.ClientToServer.Dropped, e.lab.Relay.ServerToClient.Forwarded, e.lab.Relay.ServerToClient.Dropped)
+				if sent > 0 || e.lab.Relay.ClientToServer.Received > 0 {
+					success := 0
+					if state == "Complete" {
+						success = 1
+					}
+					a.library.save([]journal.Record{{At: time.Now(), Kind: "Network Lab", Target: "127.0.0.1 (local fixture)", Route: "Loopback UDP relay", State: journal.State(state), LatencyMS: journal.MS(p.Total), Attempts: 1, Success: success, Note: note}})
+				}
+			}
 			if e.done {
+				s.labRunning = false
 				s.busy = false
 				s.canceling = false
 				s.cancel = nil
@@ -423,6 +471,7 @@ func (a *workspace) transferView(c *ui.Context) {
 			})
 			a.networkNotice(c, 12)
 		})
+
 		if len(s.labels) > 0 {
 			a.speedChart(c)
 		}
@@ -459,6 +508,73 @@ func (a *workspace) transferView(c *ui.Context) {
 		if len(s.transfers) == 0 && !s.busy {
 			ui.Text(c, a.tr("No transfer observations yet.")).TextColor(t.TextMuted)
 		}
+		ui.Column(c).Padding(14).Gap(9).Radius(cardRadius).Border(1, t.Border).Background(t.Surface).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, a.tr("Local QUIC fault lab")).FontSize(16).Bold()
+				ui.Spacer(c)
+				ui.Text(c, a.tr("LOOPBACK ONLY")).FontSize(10).Bold().TextColor(t.Success)
+			})
+			ui.Text(c, a.tr("Starts a temporary HTTP/3 server and sends one request through a local UDP relay. No public endpoint, system route, firewall or proxy settings are touched.")).FontSize(11).TextColor(t.TextMuted)
+			ui.Row(c).Gap(8).Wrap().Children(func() {
+				ui.Column(c).Grow(1).MinWidth(130).Gap(4).Children(func() {
+					ui.Text(c, a.tr("Packet loss")).FontSize(11).TextColor(t.TextMuted)
+					ui.Segmented(c.Key("lab-loss"), &s.labLoss, "0%", "1%", "3%", "5%").Disabled(locked)
+				})
+				ui.Column(c).Grow(1).MinWidth(130).Gap(4).Children(func() {
+					ui.Text(c, a.tr("Added delay")).FontSize(11).TextColor(t.TextMuted)
+					ui.Segmented(c.Key("lab-delay"), &s.labDelay, "0 ms", "10 ms", "30 ms", "60 ms").Disabled(locked)
+				})
+				ui.Column(c).Grow(1).MinWidth(130).Gap(4).Children(func() {
+					ui.Text(c, a.tr("Jitter")).FontSize(11).TextColor(t.TextMuted)
+					ui.Segmented(c.Key("lab-jitter"), &s.labJitter, "0 ms", "5 ms", "15 ms", "30 ms").Disabled(locked)
+				})
+			})
+			ui.Text(c, a.tr("Fixed seed · maximum 4,096 UDP packets · 8 MiB · 5 s request deadline · 20% loss ceiling. Packet reordering, TCP stream corruption and operating-system packet shaping are not simulated.")).FontSize(10).TextColor(t.TextMuted)
+			ui.Row(c).Gap(8).Children(func() {
+				ui.Spacer(c)
+				if s.busy && s.page == 12 {
+					if ui.Button(c, a.tr("Cancel observation")).Disabled(s.canceling).Clicked() {
+						s.stop()
+					}
+				} else if ui.PrimaryButton(c, a.tr("Run local QUIC test")).Disabled(locked).Clicked() {
+					a.startFaultLab()
+				}
+			})
+			if s.labReport != nil {
+				r := s.labReport
+				ui.Divider(c)
+				ui.Row(c).Gap(8).Children(func() {
+					ui.Text(c, a.tr(r.Protocol.State)).Bold()
+					ui.Spacer(c)
+					ui.Text(c, r.Protocol.HTTPVersion).FontSize(12).Bold()
+				})
+				ui.Row(c).Gap(8).Children(func() {
+					metric := func(label, value string) {
+						ui.Column(c).Grow(1).MinWidth(0).Padding(8).Gap(3).Background(t.Surface).Border(1, t.Border).Radius(7).Children(func() {
+							ui.Text(c, a.tr(label)).FontSize(10).TextColor(t.TextMuted)
+							ui.Text(c, value).FontSize(14).Bold().FontFeatures("tnum")
+						})
+					}
+					q := r.Protocol.QUIC
+					if q != nil {
+						metric("Smoothed RTT", ms(q.SmoothedRTT))
+						metric("QUIC packets lost", fmt.Sprint(q.PacketsLost))
+						metric("QUIC packets sent", fmt.Sprint(q.PacketsSent))
+					} else {
+						metric("Smoothed RTT", "—")
+						metric("QUIC packets lost", "—")
+						metric("QUIC packets sent", "—")
+					}
+				})
+				ui.Textf(c, a.tr("Client → server: %d forwarded · %d dropped · %d B"), r.Relay.ClientToServer.Forwarded, r.Relay.ClientToServer.Dropped, r.Relay.ClientToServer.BytesForwarded).FontSize(11)
+				ui.Textf(c, a.tr("Server → client: %d forwarded · %d dropped · %d B"), r.Relay.ServerToClient.Forwarded, r.Relay.ServerToClient.Dropped, r.Relay.ServerToClient.BytesForwarded).FontSize(11)
+				ui.Textf(c, a.tr("Applied: %.0f%% loss · %d ms delay · %d ms jitter · seed %d"), r.Fault.LossPercent, r.Fault.Delay.Milliseconds(), r.Fault.Jitter.Milliseconds(), r.Fault.Seed).FontSize(10).TextColor(t.TextMuted)
+				ui.Text(c, a.tr("Relay counters include injected loss and queue/budget drops; QUIC loss counters are independent protocol observations.")).FontSize(10).TextColor(t.TextMuted)
+			}
+			if s.busy && s.page == 12 && s.labRunning {
+				ui.Text(c, a.tr("Running isolated QUIC fault test…")).FontSize(11).TextColor(t.Accent)
+			}
+		})
 	})
 }
 func (a *workspace) speedChart(c *ui.Context) {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"netscope/internal/journal"
 	"netscope/internal/session"
 )
 
@@ -19,28 +20,29 @@ type sessionEvent struct {
 	err    error
 }
 type sessionState struct {
-	search                             string
-	listPage                           int
-	streamView                         int
-	target, proxy, user, password      string
-	family                             int
-	longTCP, route, stream, authorized bool
-	skipTCP, nativeRoute, http3        bool
-	tcpCount                           int
-	confirmed                          session.Config
-	busy, canceling                    bool
-	cancel                             context.CancelFunc
-	events                             chan sessionEvent
-	progress                           string
-	count                              int
-	current                            *session.Session
-	saved                              []session.Session
-	loaded                             bool
-	selected, remove                   string
-	clear                              bool
-	notice                             string
-	stage, observation, metric, index  int
-	window                             chartWindow
+	search                                     string
+	listPage                                   int
+	streamView                                 int
+	target, proxy, user, password              string
+	family                                     int
+	longTCP, route, stream, authorized         bool
+	skipTCP, nativeRoute, http3                bool
+	tcpCount                                   int
+	confirmed                                  session.Config
+	busy, canceling                            bool
+	cancel                                     context.CancelFunc
+	events                                     chan sessionEvent
+	progress                                   string
+	count                                      int
+	current                                    *session.Session
+	saved                                      []session.Session
+	loaded, loading, savePending, clearPending bool
+	selected, remove                           string
+	clear                                      bool
+	deleting                                   map[string]bool
+	notice                                     string
+	stage, observation, metric, index          int
+	window                                     chartWindow
 }
 
 func (s *sessionState) config() session.Config {
@@ -118,15 +120,24 @@ func (a *workspace) collectSession() {
 			}
 			s.current = e.result
 			if a.library.store != nil && !a.library.historyDisabled {
-				ctx, cancel := dbContext()
-				err := a.library.store.SaveSession(ctx, *e.result)
-				cancel()
-				if err != nil {
-					s.notice = err.Error()
-					a.library.fail(err)
-				} else {
+				s.savePending = true
+				result := *e.result
+				job := journalJob{kind: "save session", write: true, run: func(ctx context.Context, store *journal.Store) (any, error) {
+					return nil, store.SaveSession(ctx, result)
+				}}
+				job.apply = func(_ any, err error) {
+					s.savePending = false
+					if err != nil {
+						s.notice = err.Error()
+						a.library.fail(err)
+						return
+					}
 					s.notice = "Session saved"
 					s.loaded = false
+				}
+				if err := a.library.db.submitOrError(job); err != nil {
+					s.savePending = false
+					s.notice = err.Error()
 				}
 			} else {
 				s.notice = "Session kept in memory only"
@@ -139,36 +150,49 @@ func (a *workspace) collectSession() {
 }
 func (a *workspace) refreshSessions() {
 	s := &a.sessions
-	if a.library.store == nil || a.storageBusy() {
+	if a.library.store == nil || a.storageBusy() || s.loading {
 		return
 	}
 	s.loaded = true
+	s.loading = true
 	s.saved = nil
-	ctx, cancel := dbContext()
-	defer cancel()
-	rows, e := a.library.store.Sessions(ctx)
-	if e != nil {
-		s.notice = e.Error()
-		return
-	}
-	s.saved = rows
-	s.listPage = 0
-	if s.selected != "" {
-		found := false
-		for _, v := range rows {
-			if v.ID == s.selected {
-				found = true
-				break
+	job := journalJob{kind: "load sessions", timeout: 5 * time.Second, run: func(ctx context.Context, store *journal.Store) (any, error) { return store.Sessions(ctx) }}
+	job.apply = func(value any, e error) {
+		s.loading = false
+		if e != nil {
+			s.notice = e.Error()
+			return
+		}
+		rows, ok := value.([]session.Session)
+		if !ok {
+			s.notice = "Invalid saved session list"
+			return
+		}
+		s.saved = rows
+		s.listPage = 0
+		if s.selected != "" {
+			found := false
+			for _, v := range rows {
+				if v.ID == s.selected {
+					found = true
+					break
+				}
+			}
+			if !found {
+				s.selected = ""
+				s.stage = 0
+				s.index = 0
+				s.window.reset()
 			}
 		}
-		if !found {
-			s.selected = ""
-			s.stage = 0
-			s.index = 0
-			s.window.reset()
-		}
+	}
+	if e := a.library.db.submitOrError(job); e != nil {
+		s.loading = false
+		s.loaded = false
+		s.notice = e.Error()
 	}
 }
+
 func (a *workspace) sessionView(c *ui.Context) {
 	s := &a.sessions
 	t := c.Theme()
@@ -320,17 +344,31 @@ func (a *workspace) sessionView(c *ui.Context) {
 							s.remove = v.ID
 							s.clear = false
 						} else {
-							ctx, cancel := dbContext()
-							e := a.library.store.DeleteSession(ctx, v.ID)
-							cancel()
-							s.remove = ""
-							if e != nil {
-								s.notice = e.Error()
-							} else {
-								if s.current != nil && s.current.ID == v.ID {
-									s.current = nil
+							if s.deleting == nil {
+								s.deleting = map[string]bool{}
+							}
+							if !s.deleting[v.ID] {
+								s.deleting[v.ID] = true
+								id := v.ID
+								job := journalJob{kind: "delete session", write: true, run: func(ctx context.Context, store *journal.Store) (any, error) { return nil, store.DeleteSession(ctx, id) }}
+								job.apply = func(_ any, e error) {
+									delete(s.deleting, id)
+									s.remove = ""
+									if e != nil {
+										s.notice = e.Error()
+										return
+									}
+									if s.current != nil && s.current.ID == id {
+										s.current = nil
+									}
+									s.loaded = false
+									a.refreshSessions()
 								}
-								a.refreshSessions()
+								if e := a.library.db.submitOrError(job); e != nil {
+									delete(s.deleting, id)
+									s.remove = ""
+									s.notice = e.Error()
+								}
 							}
 						}
 					}
@@ -348,16 +386,25 @@ func (a *workspace) sessionView(c *ui.Context) {
 					s.clear = true
 					s.remove = ""
 				} else {
-					ctx, cancel := dbContext()
-					e := a.library.store.ClearSessions(ctx)
-					cancel()
-					s.clear = false
-					if e != nil {
-						s.notice = e.Error()
-					} else {
-						s.current = nil
-						s.selected = ""
-						a.refreshSessions()
+					if !s.clearPending {
+						s.clearPending = true
+						job := journalJob{kind: "clear sessions", write: true, run: func(ctx context.Context, store *journal.Store) (any, error) { return nil, store.ClearSessions(ctx) }}
+						job.apply = func(_ any, e error) {
+							s.clearPending = false
+							s.clear = false
+							if e != nil {
+								s.notice = e.Error()
+								return
+							}
+							s.current = nil
+							s.selected = ""
+							s.loaded = false
+							a.refreshSessions()
+						}
+						if e := a.library.db.submitOrError(job); e != nil {
+							s.clearPending = false
+							s.notice = e.Error()
+						}
 					}
 				}
 			}

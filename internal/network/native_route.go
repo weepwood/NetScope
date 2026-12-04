@@ -43,7 +43,7 @@ func matchICMP(raw []byte, peer, target netip.Addr, id, seq int, nonce []byte) (
 		if v4 && m.Type != ipv4.ICMPTypeEchoReply || !v4 && m.Type != ipv6.ICMPTypeEchoReply {
 			return
 		}
-		return peer == target && b.Seq == seq && bytes.Equal(b.Data, nonce), peer == target && b.Seq == seq && bytes.Equal(b.Data, nonce), false
+		return peer == target && b.ID == id && b.Seq == seq && bytes.Equal(b.Data, nonce), peer == target && b.ID == id && b.Seq == seq && bytes.Equal(b.Data, nonce), false
 	case *icmp.TimeExceeded:
 		if m.Code != 0 {
 			return

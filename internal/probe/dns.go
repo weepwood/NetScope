@@ -70,6 +70,9 @@ func lookupOptions(ctx context.Context, host, server, kind string, trust *tls.Co
 	defer func() { r.Duration = time.Since(started) }()
 	host, e := Host(host)
 	if e != nil {
+		if dnssec && r.DNSSEC != nil {
+			r.DNSSEC.Validation = DNSSECValidation{State: "Indeterminate", Reason: "DNS response failed before independent validation: " + safeDNSSECReason(e)}
+		}
 		r.Detail = e.Error()
 		return r
 	}
@@ -83,8 +86,14 @@ func lookupOptions(ctx context.Context, host, server, kind string, trust *tls.Co
 		return r
 	}
 	r.Resolver = resolverLabel(server)
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	timeout := 4 * time.Second
+	if dnssec {
+		timeout = 12 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	dnsMatching := false
+	var dnsResponse *dnsmessage.Message
 	if server == "" {
 		if dnssec {
 			r.Detail = "DNSSEC evidence requires an explicit resolver"
@@ -113,12 +122,14 @@ func lookupOptions(ctx context.Context, host, server, kind string, trust *tls.Co
 			e = fmt.Errorf("unsupported record type")
 		}
 	} else {
-		var matching bool
-		r.Records, r.Detail, matching, e = exchangeOptions(ctx, host, server, kind, trust, dnssec, &r.DNSSEC)
-		if e == nil && !matching {
+		r.Records, r.Detail, dnsMatching, e = exchangeOptionsMessage(ctx, host, server, kind, trust, dnssec, &r.DNSSEC, &dnsResponse)
+		if e == nil && !dnsMatching {
 			r.State = "No data"
 			if len(r.Records) > 0 {
 				r.State = "Alias only"
+			}
+			if dnssec && r.DNSSEC != nil {
+				r.DNSSEC.Validation = DNSSECValidation{State: "Indeterminate", Reason: "no positive answer RRset; authenticated denial proof is not implemented"}
 			}
 			return r
 		}
@@ -150,11 +161,23 @@ func lookupOptions(ctx context.Context, host, server, kind string, trust *tls.Co
 				r.State = "Canceled"
 			}
 		}
+		if dnssec && r.DNSSEC != nil {
+			reason := "DNS response was not suitable for independent positive-answer validation"
+			if r.State == "NXDOMAIN" {
+				reason = "NXDOMAIN requires independently validated NSEC/NSEC3 denial proofs; not validated"
+			} else if r.State == "SERVFAIL" {
+				reason = "resolver returned SERVFAIL; no authenticated DNSSEC conclusion can be drawn"
+			}
+			r.DNSSEC.Validation = DNSSECValidation{State: "Indeterminate", Reason: reason}
+		}
 		return r
 	}
 	r.State = "OK"
 	if len(r.Records) == 0 {
 		r.State = "No data"
+	}
+	if dnssec && r.DNSSEC != nil {
+		r.DNSSEC.Validation = validateDNSSECResponse(ctx, server, host, kind, dnsResponse)
 	}
 	return r
 }
@@ -165,6 +188,9 @@ func exchangeTrusted(ctx context.Context, host, server, kind string, trust *tls.
 	return exchangeOptions(ctx, host, server, kind, trust, false, nil)
 }
 func exchangeOptions(ctx context.Context, host, server, kind string, trust *tls.Config, dnssec bool, evidence **DNSSECEvidence) ([]string, string, bool, error) {
+	return exchangeOptionsMessage(ctx, host, server, kind, trust, dnssec, evidence, nil)
+}
+func exchangeOptionsMessage(ctx context.Context, host, server, kind string, trust *tls.Config, dnssec bool, evidence **DNSSECEvidence, response **dnsmessage.Message) ([]string, string, bool, error) {
 	typ, ok := map[string]dnsmessage.Type{"A": dnsmessage.TypeA, "AAAA": dnsmessage.TypeAAAA, "CNAME": dnsmessage.TypeCNAME}[kind]
 	if !ok {
 		return nil, "", false, fmt.Errorf("unsupported record type")
@@ -270,6 +296,10 @@ func exchangeOptions(ctx context.Context, host, server, kind string, trust *tls.
 			break
 		}
 	}
+	if response != nil {
+		copy := m
+		*response = &copy
+	}
 	if evidence != nil && dnssec {
 		*evidence = inspectDNSSEC(m)
 	}
@@ -315,7 +345,12 @@ func exchangeOptions(ctx context.Context, host, server, kind string, trust *tls.
 			}
 		}
 	}
-	detail := transport + " · DNS response (not DNSSEC validated)"
+	detail := transport + " · DNS response"
+	if dnssec {
+		detail += " · independent DNSSEC validation requested"
+	} else {
+		detail += " (not DNSSEC validated)"
+	}
 	if m.AuthenticData {
 		detail += " · Resolver AD=1 (assertion only)"
 	} else {

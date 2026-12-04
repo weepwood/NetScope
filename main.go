@@ -125,7 +125,7 @@ func (a *workspace) view(c *ui.Context) {
 				a.advancedView(c, a.page)
 			case 2:
 				ui.Scroll(c).Grow(1).Padding(24).Gap(16).Children(func() {
-					ui.Text(c, a.tr("NetScope 0.12.0 · MyGo Native UI")).FontSize(18).Bold()
+					ui.Text(c, a.tr("NetScope 0.13.0 · MyGo Native UI")).FontSize(18).Bold()
 					ui.Text(c, a.tr("DNS, TCP, TLS and HTTP/1.1 are measured on a direct connection. TLS certificates are verified. No redirect or response body is fetched; any valid HTTP status proves a response, not application health."))
 					ui.Text(c, a.tr("Explicit HTTP/HTTPS/SOCKS5 proxies are supported in protocol inspectors; no system settings changes or telemetry. Local SQLite history and opt-in in-app monitoring are available. A connection diagnostic has a 15-second deadline; repeated probes have per-attempt deadlines. ICMP uses system ping on macOS/Linux."))
 					ui.Text(c, a.tr("Use only endpoints you are authorized to test. Avoid URLs containing sensitive path or query values."))
@@ -184,7 +184,7 @@ func (a *workspace) diagnostics(c *ui.Context) {
 func (a *workspace) reportView(c *ui.Context, r diagnostic.Report) {
 	t := c.Theme()
 	ui.Row(c).Gap(8).Children(func() {
-		ui.Textf(c, a.tr("%s · %s · %s"), r.Target, r.Family, r.Started.Format("15:04:05")).Grow(1).MinWidth(0).FontSize(12).TextColor(t.TextMuted)
+		ui.Textf(c, a.tr("%s · %s · %s"), r.Target, r.FamilyLabel(), r.Started.Format("15:04:05")).Grow(1).MinWidth(0).FontSize(12).TextColor(t.TextMuted)
 		if ui.Button(c, a.tr("Related evidence")).Clicked() {
 			a.openAnalysis("Diagnostics", r.Target)
 		}
@@ -250,7 +250,7 @@ func (a *workspace) historyView(c *ui.Context) {
 			ui.Row(c.Key(fmt.Sprintf("history-%d", i))).Padding(12).Gap(10).Radius(8).Background(t.Surface).Border(1, t.Border).Children(func() {
 				ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
 					ui.Text(c, r.Target).Bold().SingleLine()
-					ui.Textf(c, a.tr("%s · %s · %s"), r.Started.Format("15:04:05"), r.Family, r.Total.Round(time.Millisecond)).FontSize(11).TextColor(t.TextMuted)
+					ui.Textf(c, a.tr("%s · %s · %s"), r.Started.Format("15:04:05"), r.FamilyLabel(), r.Total.Round(time.Millisecond)).FontSize(11).TextColor(t.TextMuted)
 				})
 				if ui.Button(c, a.tr("View report")).Disabled(a.running).Clicked() {
 					copy := r

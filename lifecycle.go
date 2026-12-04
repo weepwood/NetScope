@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -19,21 +20,31 @@ func (a *workspace) service(now time.Time) bool {
 	a.collectNetwork()
 	a.collectSession()
 	l := &a.library
+	if l.db != nil && l.db.collect() {
+		changed = true
+	}
 	if l.store != nil && !a.storageBusy() {
 		if l.scheduler.EnabledCount() > 0 || l.scheduler.Active() != 0 {
 			if e := l.scheduler.Tick(now, l.tasks, a.manualBusy() || a.closing, func(r journal.Record) error { return l.save([]journal.Record{r}) }); e != nil {
 				l.fail(e)
 			}
 		}
-		if !a.closing && now.After(l.nextPrune) && !a.anyBusy() {
-			ctx, cancel := dbContext()
-			e := l.store.Prune(ctx, now)
-			cancel()
-			l.fail(e)
+		if !a.closing && now.After(l.nextPrune) && !a.anyBusy() && l.db != nil && l.db.Pending() == 0 {
+			at := now
 			l.nextPrune = now.Add(time.Hour)
-			a.analysis.loaded = false
-			a.sessions.loaded = false
-			l.dirty = true
+			job := journalJob{kind: "prune history", timeout: 10 * time.Second, write: true, run: func(ctx context.Context, s *journal.Store) (any, error) { return nil, s.Prune(ctx, at) }}
+			job.apply = func(_ any, e error) {
+				l.fail(e)
+				if e == nil {
+					a.analysis.loaded = false
+					a.sessions.loaded = false
+					l.dirty = true
+				}
+			}
+			if e := l.db.submitOrError(job); e != nil {
+				l.fail(e)
+				l.nextPrune = now.Add(5 * time.Minute)
+			}
 			changed = true
 		}
 		if !a.closing && l.dirty && !now.Before(l.nextRefresh) && (a.page == 1 || a.page == 10) {
@@ -41,7 +52,7 @@ func (a *workspace) service(now time.Time) bool {
 			changed = true
 		}
 	}
-	return changed || wasBusy || a.anyBusy()
+	return changed || wasBusy || a.anyBusy() || l.db != nil && l.db.Pending() > 0
 }
 func (a *workspace) startPulse(w *mygo.Window) func() {
 	done := make(chan struct{})
@@ -94,4 +105,19 @@ func (a *workspace) shutdown() {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	// Storage jobs use the same SQLite handle outside the serialized worker.
+	// Do not close either handle until their cancellation result is collected.
+	storageDeadline := time.Now().Add(16 * time.Second)
+	for a.storageBusy() && time.Now().Before(storageDeadline) {
+		a.service(time.Now())
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Database writes are already accepted user actions. Give the bounded
+	// SQLite queue a separate graceful-drain window before canceling its worker.
+	writeDeadline := time.Now().Add(10 * time.Second)
+	for a.library.db != nil && a.library.db.WritesPending() > 0 && time.Now().Before(writeDeadline) {
+		a.service(time.Now())
+		time.Sleep(10 * time.Millisecond)
+	}
+	a.library.closeDB()
 }

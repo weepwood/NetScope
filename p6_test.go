@@ -74,12 +74,17 @@ func TestRestoreConfirmationBoundToSelection(t *testing.T) {
 func TestHistoryRefreshFailureBackoff(t *testing.T) {
 	a := libraryWorkspace(t)
 	a.page = 1
+	waitDB(t, a)
 	if e := a.library.store.Close(); e != nil {
 		t.Fatal(e)
 	}
 	a.library.dirty = true
 	now := time.Now()
-	if !a.service(now) || a.library.problem == "" || !a.library.nextRefresh.After(now) {
+	if !a.service(now) {
+		t.Fatal("refresh not scheduled")
+	}
+	waitDB(t, a)
+	if a.library.problem == "" || !a.library.nextRefresh.After(now) {
 		t.Fatal("missing failure/backoff")
 	}
 	retry := a.library.nextRefresh
@@ -92,6 +97,7 @@ func TestCanceledDNSHistory(t *testing.T) {
 	a.tools.job = 4
 	a.tools.query = "fixture.test"
 	a.library.recordTools(&a.tools, context.Canceled)
+	waitDB(t, a)
 	rows, e := a.library.store.Query(context.Background(), journal.Filter{Kind: "DNS"})
 	if e != nil || len(rows) != 1 || rows[0].State != "Canceled" || rows[0].Attempts != 0 {
 		t.Fatal(rows, e)

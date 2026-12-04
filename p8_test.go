@@ -61,9 +61,13 @@ func TestEvidencePresetsAndRelatedUI(t *testing.T) {
 	a.analysis.family = 1
 	a.analysis.deadline = 2
 	tt := ui.NewTester(a.view, 1050, 850)
+	waitDB(t, a)
+	tt = ui.NewTester(a.view, 1050, 850)
 	if e := tt.Click("Save target"); e != nil {
 		t.Fatal(e)
 	}
+	waitDB(t, a)
+	tt = ui.NewTester(a.view, 1050, 850)
 	if len(a.analysis.presets) != 1 || !tt.HasText("Loopback") {
 		t.Fatal(tt.Texts())
 	}
@@ -80,7 +84,10 @@ func TestEvidencePresetsAndRelatedUI(t *testing.T) {
 	}); e != nil {
 		t.Fatal(e)
 	}
+	waitDB(t, a)
 	a.openAnalysis("HTTP", p.Origin)
+	tt = ui.NewTester(a.view, 1050, 850)
+	waitDB(t, a)
 	tt = ui.NewTester(a.view, 1050, 850)
 	if !tt.HasText("2 matching observations in latest 1000") {
 		t.Fatal(tt.Texts())
@@ -99,8 +106,11 @@ func TestEvidencePresetsAndRelatedUI(t *testing.T) {
 	if e := a.library.store.Clear(context.Background()); e != nil {
 		t.Fatal(e)
 	}
+	a.analysis.loaded = false
 	a.navigate(analysisPage)
-	tt.SetSize(1050, 850)
+	tt = ui.NewTester(a.view, 1050, 850)
+	waitDB(t, a)
+	tt = ui.NewTester(a.view, 1050, 850)
 	if a.analysis.baseline != 0 || a.analysis.candidate != 0 || len(a.analysis.records) != 0 {
 		t.Fatal(a.analysis)
 	}

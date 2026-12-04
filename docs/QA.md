@@ -112,3 +112,15 @@
 - 30 次 QUIC 循环 goroutine baseline=13/final=13（短时专项）；两张 P11 离屏截图（构造数据），已有全页矩阵继续回归。
 - 隔离 HOME 真实原生窗口 1050×720；schema 4、第二实例拒绝、退出通过。启动 3–28s 六次采样 RSS 95.2–112.6 MiB（按 KiB 数据换算），CPU 0.0–0.9%。本地 ARM64 约 26 MiB。
 - 未推送、未打包、未发布。完整 DNSSEC 信任链、真实多跳/受控丢包、独立命名模板及小时级耐久仍未完成。
+
+## P12 验收 · v0.13.0
+
+- 本地 DNSSEC 根→父区→子区信任链签名夹具、DS mismatch、过期签名、缺失签名、CNAME 签名链、DO/CD、根锚过期与 NXDOMAIN Indeterminate 回归通过。
+- Loopback UDP relay 延迟/抖动/丢包/队列/包预算测试，HTTP/3/QUIC 通过 relay 的端到端本地测试；拒绝非 loopback 和超预算配置。
+- Happy Eyeballs 地址去重、双栈 stagger、晚到 socket 关闭、取消及实际连接族报告通过。
+- SQLite worker 队列上限、串行 FIFO、UI 线程回调、写入计数、活动任务取消、关闭时不启动排队任务通过。
+- 210 个顶层测试；全量 go test、go vet、go test -race、go build、git diff --check 逐项通过。miekg/dns 已整理为直接依赖。
+- 三张 P12 专项离屏截图：p12-network-lab、p12-network-lab-small、p12-dnssec-validation。最小窗口 800×560 保持滚动可达；DNSSEC UI 明确展示 Secure 与 IANA KSK-2024 信任锚；中英文状态和故障实验室文案回归通过。截图使用固定夹具，不代表公网测量。
+- 隔离 HOME 真实原生窗口 1050×720；SQLite Schema v4；第二实例被拒绝；正常退出。6 次 4–29s 空闲采样 RSS 110.1–111.6 MiB、CPU 0.0–0.1%。本地 ARM64 产物约 28 MiB。
+- shutdown 新增 storage job 完成等待及 SQLite 写入最多 10 秒排空；回归验证数据库 worker 不会在 storage job 仍持有 store 时关闭。
+- 所有网络实验限 loopback；DNSSEC 仅本地签名测试区，不访问公共递归器；未操作正式数据库；未推送、打包或发布。NSEC/NSEC3 否定证明、RFC 5011 自动锚更新、跨平台实机与长时耐久仍未完成。

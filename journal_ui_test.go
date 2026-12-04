@@ -21,9 +21,9 @@ func libraryWorkspace(t *testing.T) *workspace {
 	if e != nil {
 		t.Fatal(e)
 	}
-	t.Cleanup(func() { store.Close() })
 	a := &workspace{}
 	a.library.init(store)
+	t.Cleanup(func() { a.library.closeDB(); store.Close() })
 	a.tools.onComplete = a.library.recordTools
 	a.advanced.onReport = a.library.recordProtocol
 	return a
@@ -53,9 +53,11 @@ func TestUnifiedHistoryRealRuns(t *testing.T) {
 	if a.tools.busy {
 		t.Fatal("P1 did not finish")
 	}
+	waitDB(t, a)
 	a.advanced.form(5).target = server.URL + "/?token=private"
 	a.advanced.start(5)
 	collectAdvanced(t, a)
+	waitDB(t, a)
 	rows, e := a.library.store.Query(context.Background(), journal.Filter{})
 	if e != nil || len(rows) != 3 {
 		t.Fatalf("%+v %v", rows, e)
@@ -119,6 +121,8 @@ func TestHistorySearchDetailsExportAndClear(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
+	waitDB(t, a)
+	refreshDB(t, a)
 	tt := ui.NewTester(a.view, 1050, 720)
 	if !tt.HasText("2 saved observations") {
 		t.Fatal(tt.Texts())
@@ -127,12 +131,15 @@ func TestHistorySearchDetailsExportAndClear(t *testing.T) {
 	if e := tt.Click("Search"); e != nil {
 		t.Fatal(e)
 	}
+	waitDB(t, a)
+	tt = ui.NewTester(a.view, 1050, 720)
 	if len(l.records) != 1 || l.records[0].Kind != "HTTP" {
 		t.Fatal(l.records)
 	}
 	if e := tt.Click("Details"); e != nil {
 		t.Fatal(e)
 	}
+	tt.SetSize(1050, 720)
 	if l.selectedRecord != l.records[0].ID || !tt.HasText("HTTP completed") {
 		t.Fatal(tt.Texts())
 	}
@@ -167,4 +174,24 @@ func TestHistorySearchDetailsExportAndClear(t *testing.T) {
 	if l.count != 0 || l.confirmClear {
 		t.Fatal("clear not applied", l.count)
 	}
+}
+
+func waitDB(t *testing.T, a *workspace) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for a.library.db != nil && a.library.db.Pending() > 0 && time.Now().Before(deadline) {
+		a.library.db.collect()
+		time.Sleep(2 * time.Millisecond)
+	}
+	if a.library.db != nil {
+		a.library.db.collect()
+		if a.library.db.Pending() > 0 {
+			t.Fatal("database worker did not drain")
+		}
+	}
+}
+func refreshDB(t *testing.T, a *workspace) {
+	t.Helper()
+	a.library.refresh()
+	waitDB(t, a)
 }

@@ -183,6 +183,10 @@ func (s *toolState) startDNS() {
 		s.message = "DNSSEC evidence requires an explicit resolver"
 		return
 	}
+	if sec && repeat {
+		s.message = "Run DNSSEC validation separately from cache observation"
+		return
+	}
 	s.records = nil
 	s.query = host
 	ctx, cancel, ch := s.begin(4)
@@ -612,7 +616,7 @@ func (a *workspace) dnsView(c *ui.Context) {
 					ui.Text(c, record).Font("monospace").FontSize(12)
 				}
 				if r.DNSSEC != nil {
-					ui.Text(c, r.DNSSEC.Text()).FontSize(11).TextColor(t.TextMuted)
+					ui.Text(c, a.dnssecText(*r.DNSSEC)).FontSize(11).TextColor(t.TextMuted)
 				}
 				if r.Detail != "" {
 					ui.Text(c, r.Detail).FontSize(11).TextColor(t.TextMuted)

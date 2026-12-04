@@ -31,8 +31,10 @@ func TestDNSSECWireEvidenceAndTTL(t *testing.T) {
 			t.Error("missing DO")
 		}
 		m := response(q, false)
-		m.AuthenticData = true
-		m.Answers[0].Header.TTL = uint32(60 - calls.Add(1))
+		if q.Questions[0].Type == dnsmessage.TypeA {
+			m.AuthenticData = true
+			m.Answers[0].Header.TTL = uint32(60 - calls.Add(1))
+		}
 		return m
 	})
 	var rows []DNSResult
