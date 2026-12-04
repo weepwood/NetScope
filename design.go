@@ -20,6 +20,9 @@ func workspaceTheme(base *ui.Theme, mode int) *ui.Theme {
 	}
 	t := *base
 	if t.Dark {
+		// Brand cyan on dark surfaces, with deep-navy foreground for contrast.
+		t.Accent = ui.Hex("#35B8F6")
+		t.AccentText = ui.Hex("#07162F")
 		t.Background = ui.Hex("#181A1F")
 		t.Surface = ui.Hex("#22252B")
 		t.SurfaceHover = ui.Hex("#2D313A")
@@ -30,6 +33,9 @@ func workspaceTheme(base *ui.Theme, mode int) *ui.Theme {
 		t.Warning = ui.Hex("#E6B66A")
 		t.Danger = ui.Hex("#F18B8B")
 	} else {
+		// A darker signal-blue variant keeps white button/icon foregrounds legible.
+		t.Accent = ui.Hex("#0D6FD0")
+		t.AccentText = ui.Hex("#FFFFFF")
 		t.Background = ui.Hex("#FAFAFB")
 		t.Surface = ui.Hex("#F2F3F5")
 		t.SurfaceHover = ui.Hex("#E8EBEF")

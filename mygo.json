@@ -1,1 +1,17 @@
-{"name":"NetScope","identifier":"dev.weepwood.netscope","version":"0.13.0"}
+{
+  "name": "NetScope",
+  "slug": "netscope",
+  "identifier": "dev.weepwood.netscope",
+  "version": "0.13.1",
+  "copyright": "Copyright © 2026 Weepwood",
+  "publisher": "Weepwood",
+  "icon": "resources/icon.png",
+  "macos": {
+    "minimumSystemVersion": "12.0",
+    "signingIdentity": "-"
+  },
+  "windows": {
+    "displayName": "NetScope",
+    "installDirName": "NetScope"
+  }
+}

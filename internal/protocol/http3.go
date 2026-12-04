@@ -58,7 +58,7 @@ func (e Engine) http3Request(parent context.Context, p prepared) (r Report) {
 		endError(ctx, &r, err)
 		return
 	}
-	req.Header.Set("User-Agent", "NetScope/0.11")
+	req.Header.Set("User-Agent", "NetScope/0.13.1")
 	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := client.RoundTrip(req)
 	if err != nil {

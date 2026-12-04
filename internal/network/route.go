@@ -64,6 +64,64 @@ var rttRE = regexp.MustCompile(`^([0-9]+(?:\.[0-9]+)?)$`)
 
 // Numeric traceroute output only. A star is an observed unanswered probe; a missing
 // line is not a probe. Do not infer forwarding loss from intermediate responses.
+var windowsRTTLineRE = regexp.MustCompile(`(?i)(<\s*)?([0-9]+(?:\.[0-9]+)?)\s*(?:ms|毫秒|ミリ秒)`)
+
+func parseRouteHops(out string, maxHops int) []Hop {
+	if runtime.GOOS == "windows" {
+		return parseWindowsHops(out, maxHops)
+	}
+	return ParseHops(out, maxHops)
+}
+
+// parseWindowsHops understands tracert's three-probe rows, including localized
+// timeout text and the common "<1 ms" latency notation. The latter is stored
+// as its 1 ms upper bound rather than presented as an exact sub-millisecond value.
+func parseWindowsHops(out string, maxHops int) []Hop {
+	var hops []Hop
+	last := 0
+	for _, line := range strings.Split(out, "\n") {
+		m := hopRE.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		ttl, err := strconv.Atoi(m[1])
+		if err != nil || ttl <= last || ttl > maxHops {
+			continue
+		}
+		rest := m[2]
+		h := Hop{TTL: ttl}
+		for _, match := range windowsRTTLineRE.FindAllStringSubmatch(rest, -1) {
+			v, err := strconv.ParseFloat(match[2], 64)
+			if err == nil && v >= 0 && v < 60000 {
+				h.Replies = append(h.Replies, v)
+			}
+		}
+		h.Unanswered = strings.Count(rest, "*")
+		lower := strings.ToLower(rest)
+		h.Unreachable = strings.Contains(lower, "destination host unreachable") || strings.Contains(rest, "目标主机不可达") || strings.Contains(rest, "目标主机无法访问")
+		if h.Unanswered == 0 && len(h.Replies) == 0 && (strings.Contains(lower, "request timed out") || strings.Contains(rest, "请求超时") || strings.Contains(rest, "要求的操作超时") || strings.Contains(rest, "要求がタイムアウトしました")) {
+			h.Unanswered = 3
+		}
+		if h.Unanswered+len(h.Replies) == 0 && !h.Unreachable || h.Unanswered+len(h.Replies) > 3 {
+			continue
+		}
+		seen := map[string]bool{}
+		for _, token := range strings.Fields(rest) {
+			token = strings.Trim(token, "[](),")
+			if addr, err := netip.ParseAddr(token); err == nil {
+				value := addr.String()
+				if !seen[value] {
+					h.Addresses = append(h.Addresses, value)
+					seen[value] = true
+				}
+			}
+		}
+		hops = append(hops, h)
+		last = ttl
+	}
+	return hops
+}
+
 func ParseHops(out string, maxHops int) []Hop {
 	var hops []Hop
 	last := 0
@@ -173,26 +231,40 @@ func (w *cappedOutput) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
-func routeCommand(ctx context.Context, addr, family string, maxHops int) (string, error) {
-	var name string
+func routeCommandSpec(goos, addr, family string, maxHops int) (string, []string, error) {
 	args := []string{"-n", "-m", strconv.Itoa(maxHops), "-q", "1", "-w", "1"}
-	switch runtime.GOOS {
+	switch goos {
 	case "darwin":
-		name = "/usr/sbin/traceroute"
+		name := "/usr/sbin/traceroute"
 		if family == "IPv6" {
 			name = "/usr/sbin/traceroute6"
 		}
+		return name, append(args, addr), nil
 	case "linux":
-		name = "traceroute"
 		flag := "-4"
 		if family == "IPv6" {
 			flag = "-6"
 		}
-		args = append([]string{flag}, args...)
+		return "traceroute", append(append([]string{flag}, args...), addr), nil
+	case "windows":
+		// Windows tracert has a fixed three probes per hop and no -q option.
+		// Keep each probe bounded and account for all three in the run budget.
+		flag := "-4"
+		if family == "IPv6" {
+			flag = "-6"
+		}
+		return "tracert.exe", []string{"-d", "-h", strconv.Itoa(maxHops), "-w", "500", flag, addr}, nil
 	default:
-		return "", errors.New("traceroute adapter unavailable on this OS")
+		return "", nil, errors.New("traceroute adapter unavailable on this OS")
 	}
-	cmd := exec.CommandContext(ctx, name, append(args, addr)...)
+}
+
+func routeCommand(ctx context.Context, addr, family string, maxHops int) (string, error) {
+	name, args, err := routeCommandSpec(runtime.GOOS, addr, family, maxHops)
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
 	cmd.WaitDelay = 500 * time.Millisecond
 	var out cappedOutput
@@ -242,6 +314,14 @@ func TracePaced(parent context.Context, c RouteConfig, interval time.Duration, e
 func TraceSeries(parent context.Context, c RouteConfig, emit func(RouteRound)) RouteReport {
 	return traceBounded(parent, c, time.Second, 120*time.Second, true, emit)
 }
+
+func routeRoundBudget(goos string, maxHops int) time.Duration {
+	if goos == "windows" {
+		// tracert sends three probes per hop; keep the round within that budget.
+		return time.Duration(maxHops)*3*500*time.Millisecond + 3*time.Second
+	}
+	return time.Duration(maxHops+3) * time.Second
+}
 func ValidateRouteSeries(c RouteConfig) error {
 	if c.Rounds != 10 || c.MaxHops != 10 {
 		return errors.New("paced route requires 10 rounds of at most 10 hops")
@@ -286,9 +366,9 @@ func traceBounded(parent context.Context, c RouteConfig, interval, budget time.D
 			r.State = stopState(ctx)
 			return
 		}
-		roundCtx, stop := context.WithTimeout(ctx, time.Duration(c.MaxHops+3)*time.Second)
+		roundCtx, stop := context.WithTimeout(ctx, routeRoundBudget(runtime.GOOS, c.MaxHops))
 		raw, e := routeCommand(roundCtx, addr, f, c.MaxHops)
-		round := RouteRound{Number: i, Hops: ParseHops(raw, c.MaxHops), State: "Partial"}
+		round := RouteRound{Number: i, Hops: parseRouteHops(raw, c.MaxHops), State: "Partial"}
 		for _, h := range round.Hops {
 			for _, a := range h.Addresses {
 				if a == addr && len(h.Replies) > 0 && !h.Unreachable {
@@ -340,6 +420,9 @@ func traceBounded(parent context.Context, c RouteConfig, interval, budget time.D
 		r.State = "OK"
 	}
 	r.Detail = fmt.Sprintf("Destination replied in %d/%d rounds; intermediate non-response is not forwarding loss.", reached, len(r.Rounds))
+	if runtime.GOOS == "windows" {
+		r.Detail += " Windows tracert sends three probes per hop (500 ms timeout each); values reported as <1 ms are represented by their 1 ms upper bound."
+	}
 	return
 }
 func stopState(ctx context.Context) string {

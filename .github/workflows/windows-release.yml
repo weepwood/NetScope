@@ -1,0 +1,134 @@
+name: Windows x64 Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing GitHub Release tag to attach the Windows x64 installer to
+        required: true
+        default: v0.13.1
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-release-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-upload:
+    name: Build and publish Windows x64 installer
+    runs-on: windows-latest
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out the release source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.4'
+          cache: true
+
+      - name: Install MinGW-w64 for SQLite CGO
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: mingw-w64-x86_64-gcc
+
+      - name: Test and build the native Windows app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $config = Get-Content mygo.json -Raw | ConvertFrom-Json
+          $version = [string]$config.version
+          if ("v$version" -ne $env:RELEASE_TAG) {
+            throw "Release tag $env:RELEASE_TAG does not match mygo.json version $version"
+          }
+
+          $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
+          $env:CGO_ENABLED = '1'
+          $env:MYGO_LDFLAGS = '-extldflags=-static'
+          go version
+          gcc --version
+          go mod download
+          go test -count=1 -timeout 180s ./...
+          go vet ./...
+          go tool mygo build -platform windows/amd64 -o build/release -version $version
+
+          $stage = Join-Path $PWD 'build\release\windows-amd64'
+          $installerName = "netscope-setup-$version-amd64.exe"
+          $installer = Join-Path $stage $installerName
+          if (-not (Test-Path $installer)) {
+            throw "MyGo did not produce the expected NSIS installer: $installer"
+          }
+          $appExe = Get-ChildItem -Path $stage -Filter '*.exe' |
+            Where-Object { $_.Name -ne $installerName } |
+            Select-Object -First 1
+          if ($null -eq $appExe) {
+            throw 'The Windows application executable is missing'
+          }
+
+          $bytes = [IO.File]::ReadAllBytes($appExe.FullName)
+          $peOffset = [BitConverter]::ToInt32($bytes, 0x3c)
+          $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+          if ($machine -ne 0x8664) {
+            throw ('Expected AMD64 PE machine 0x8664, got 0x{0:X4}' -f $machine)
+          }
+          if ((Get-Item $installer).Length -lt 1MB) {
+            throw 'The NSIS installer is unexpectedly small'
+          }
+          Write-Host "Application: $($appExe.Name) ($('{0:N1}' -f ((Get-Item $appExe.FullName).Length / 1MB)) MiB)"
+          Write-Host "Installer: $installerName ($('{0:N1}' -f ((Get-Item $installer).Length / 1MB)) MiB)"
+          $runtimeDeps = & objdump -p $appExe.FullName | Select-String -Pattern 'DLL Name:\s*(libgcc|libstdc|libwinpthread)'
+          if ($runtimeDeps) {
+            throw ("The app depends on an external MinGW runtime DLL: " + ($runtimeDeps -join '; '))
+          }
+          Write-Host 'Windows executable PE architecture: AMD64; no external MinGW runtime DLL dependency.'
+          Write-Host 'Code signing: not configured; SmartScreen may show an unknown-publisher warning.'
+
+          $installDir = Join-Path $env:RUNNER_TEMP 'NetScope-SilentInstall'
+          $install = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$installDir") -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Silent NSIS install failed with exit code $($install.ExitCode)" }
+          $installedApp = Get-ChildItem -Path $installDir -Filter '*.exe' |
+            Where-Object { $_.Name -ne 'Uninstall.exe' } |
+            Select-Object -First 1
+          $uninstaller = Join-Path $installDir 'Uninstall.exe'
+          if ($null -eq $installedApp -or -not (Test-Path $uninstaller)) {
+            throw 'Silent install did not create the app executable and Uninstall.exe'
+          }
+          $uninstall = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0 -or (Test-Path $installedApp.FullName)) {
+            throw 'Silent NSIS uninstall did not remove the application'
+          }
+          Write-Host 'NSIS silent per-user install and uninstall: passed.'
+
+      - name: Merge checksums and upload to the existing Release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = [string](Get-Content mygo.json -Raw | ConvertFrom-Json).version
+          $stage = Join-Path $PWD 'build\release\windows-amd64'
+          $installer = Join-Path $stage "netscope-setup-$version-amd64.exe"
+          $assetDir = Join-Path $env:RUNNER_TEMP 'netscope-release-assets'
+          New-Item -ItemType Directory -Force -Path $assetDir | Out-Null
+
+          gh release download $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY --pattern SHA256SUMS.txt --dir $assetDir
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the existing Release checksum file' }
+          $sums = Join-Path $assetDir 'SHA256SUMS.txt'
+          $leaf = [IO.Path]::GetFileName($installer)
+          $existing = @(Get-Content $sums | Where-Object { $_ -notmatch ('\s+' + [regex]::Escape($leaf) + '$') })
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Path $sums -Value @($existing + "$hash  $leaf") -Encoding ascii
+
+          gh release upload $env:RELEASE_TAG $installer $sums --repo $env:GITHUB_REPOSITORY --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'Uploading the Windows installer or merged checksums failed' }
+
+          "Published $leaf" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          "SHA-256: $hash" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8

@@ -136,3 +136,16 @@
 - 从最终 Universal .app 的实际可执行文件启动：隔离 HOME、SQLite Schema v4、1050×720 原生窗口、第二实例互斥和正常退出均通过。
 - 未签名身份/未公证分发可能触发 Gatekeeper 提示。下载者应先校验 SHA-256；如系统阻止打开，可在 Finder 中对 App 使用“按住 Control 键点按 → 打开”，并确认来源可信后再继续。
 - 发布资产位于被 `.gitignore` 排除的 `build/release/assets/`，不会混入源代码提交。具体清单见 [v0.13.0 发布记录](RELEASE-v0.13.0.md)。
+
+
+## v0.13.1 品牌与 Windows 平台适配验收
+
+- 新增 1024 × 1024 NetScope 品牌图标、SVG 图形标志/字标、品牌规范与可重复生成脚本；MyGo 从同一 PNG 生成 macOS ICNS 与 Windows 多尺寸 ICO。
+- 新增 Windows `ping.exe` 参数适配与英文/简体中文响应解析测试；Windows `<1 ms` 结果不伪装为精确 RTT。
+- 新增 Windows `tracert.exe` 命令参数、三探针逐跳解析、超时/本地化输出测试；`<1 ms` 以 1ms 上界记录。Windows 原生 Raw Socket 路由追踪在 UI 禁用。
+- 新增手动触发的 Windows x64 Release 工作流：Windows runner + MinGW-w64 CGO + MyGo/NSIS，构建和测试后将安装器上传至指定 GitHub Release，并合并 SHA-256 清单。
+- `go test -count=1 ./...`、`go test -race -count=1 ./...`、`go vet ./...`、`go tool mygo vet` 全部通过。首次全量测试曾出现一次 `TestMonitorUIAddPausedAndTrend` 的 UI tester 瞬时失败；单测连续三次通过，后续全量测试与 race 测试均通过，仍需关注 Windows runner 上的 UI 测试稳定性。
+- macOS ARM64 与 Universal 均由 MyGo 重新构建；Universal Mach-O 同时包含 arm64/x86_64，ARM64 包为 arm64。两套 App 均生成 `AppIcon.icns`，本机 ad-hoc 签名验证通过；两个 DMG `hdiutil verify`、Universal ZIP `unzip -t` 与 SHA-256 校验通过。
+- Universal 与 ARM64 App 分别实际启动验收：隔离 HOME、SQLite Schema v4、1050×720 原生窗口、第二实例拒绝和正常退出均通过。
+- macOS 上额外进行 `GOOS=windows GOARCH=amd64 CGO_ENABLED=0` 静态编译和 MyGo Windows 资源预构建，生成 GUI PE32+ AMD64 可执行文件并复制品牌资源。该步骤仅验证 Windows 目标编译与图标资源管线，不代表可发布构建；SQLite CGO 与 NSIS 安装器仍由 Windows runner 工作流进行真实构建。
+- Windows runner 原生 CGO 构建、完整测试、NSIS 静默安装/卸载、运行时 DLL 依赖检查与 Release 上传，待本次 GitHub Actions 工作流执行。Windows 实机交互、SmartScreen 真实提示和长期运行仍需后续验收。

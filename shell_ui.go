@@ -12,11 +12,11 @@ func (a *workspace) sidebar(c *ui.Context) {
 	ui.Column(c.Key("sidebar")).Width(196).Shrink(0).Padding(10, 10, 8, 10).Gap(7).Background(t.Surface).BorderEndWidth(1).BorderColor(t.Border).Children(func() {
 		ui.Row(c).Padding(6, 4).Gap(9).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Size(32, 32).Radius(9).Background(t.Accent).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-				ui.Icon(c, navIcons[0]).FontSize(21).TextColor(t.AccentText)
+				ui.Icon(c, brandIcon).FontSize(21).TextColor(t.AccentText)
 			})
 			ui.Column(c).Grow(1).Gap(2).Children(func() {
 				ui.Text(c, "NetScope").FontSize(19).Bold().SingleLine()
-				ui.Text(c, a.tr("Network workspace")).FontSize(10).TextColor(t.TextMuted).SingleLine()
+				ui.Text(c, a.tr("Network diagnostics")).FontSize(10).TextColor(t.TextMuted).SingleLine()
 			})
 		})
 		if ui.Button(c.Key("open-command"), a.tr("Quick navigation")+"  ·  "+shortcutLabel()).Tooltip(a.tr("Search and open a tool")).Clicked() {
@@ -50,7 +50,7 @@ func (a *workspace) sidebar(c *ui.Context) {
 			ui.Box(c).Size(6, 6).Radius(3).Background(t.Success)
 			ui.Text(c, a.tr("LOCAL ONLY")).FontSize(10).Bold().TextColor(t.TextMuted)
 			ui.Spacer(c)
-			ui.Text(c, "v0.13.0").FontSize(10).TextColor(t.TextMuted)
+			ui.Text(c, "v"+appVersion).FontSize(10).TextColor(t.TextMuted)
 		})
 	})
 }

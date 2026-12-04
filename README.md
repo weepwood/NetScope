@@ -1,7 +1,18 @@
 # NetScope
 
-本地优先的网络诊断工作台。MyGo v0.11.1 / Go 1.27.3+，首版纯 Native UI。
-当前版本 v0.13.0。macOS 提供 Universal（Intel + Apple Silicon）与 Apple Silicon 安装包；不使用 Apple Developer ID 签名、不进行公证。App 仅保留无身份的 ad-hoc 代码签名，DMG/ZIP 不签名。首次打开可能触发 Gatekeeper 提示，详见 [v0.13.0 发布说明](docs/RELEASE-v0.13.0.md)。
+<p><img src="resources/brand/netscope-wordmark.svg" alt="NetScope — Local-first network diagnostics" width="360"></p>
+
+本地优先的原生网络诊断工作台。MyGo v0.11.1 / Go 1.27.3+，原生 UI，不依赖 Electron 或浏览器运行时。
+
+当前版本 **v0.13.1**。提供 macOS Universal、macOS ARM64 和 Windows x64 安装包。下载：[GitHub Release v0.13.1](https://github.com/weepwood/NetScope/releases/tag/v0.13.1)。
+
+- [macOS Universal DMG](https://github.com/weepwood/NetScope/releases/download/v0.13.1/NetScope-0.13.1-macOS-universal.dmg)
+- [macOS ARM64 DMG](https://github.com/weepwood/NetScope/releases/download/v0.13.1/NetScope-0.13.1-macOS-arm64.dmg)
+- [Windows x64 安装程序](https://github.com/weepwood/NetScope/releases/download/v0.13.1/netscope-setup-0.13.1-amd64.exe)
+
+- macOS 不使用 Apple Developer ID 签名、不进行公证；App 仅保留无身份的 ad-hoc 签名。Gatekeeper 可能提示无法验证开发者。
+- Windows 安装程序未进行 Authenticode 签名，SmartScreen 可能显示未知发布者提示。下载后请先校验 Release 中的 SHA-256。
+- 安装包、平台差异与限制见 [v0.13.1 发布记录](docs/RELEASE-v0.13.1.md)；图标与视觉规范见 [品牌规范](docs/BRAND.md)。
 
 ## 开发
 
@@ -22,15 +33,17 @@ go build -o netscope .
 - DNS、TCP、TLS、HTTP/1.1 分层诊断，真实网络测量，证书校验。
 - HTTP 状态码只表明收到响应，不代表业务健康；不跟随重定向、不下载正文。
 - 最多 30 条会话内历史，复制纯文本报告，不落盘、不发送遥测。
-- 原生主题、窗口布局、键盘输入。当前默认英文 UI，中文本地化列入后续。
+- 原生主题、窗口布局、键盘输入；支持简体中文与 English，首次启动默认简体中文。
 
 产品与技术方案见 [docs/PRODUCT.md](docs/PRODUCT.md)。
+
+应用图标母版位于 `resources/icon.png`，SVG 标志和字标位于 `resources/brand/`。执行 `python3 -m pip install -r scripts/requirements-icon.txt` 后，再运行 `python3 scripts/generate-icon.py` 可重建统一图标。
 
 ## P1 基础网络工具
 
 - Connectivity：TCP Ping / ICMP Ping、IPv4 / IPv6 / Compare、5/10/20 次重复采样、实时 Native 曲线、失败率/确认的 Echo 丢包率、P50/P95/P99 和相邻 RTT 变化。
 - DNS Inspector：系统与最多两个指定 DNS 解析器对照、A/AAAA/CNAME、TTL（指定 DNS）、UDP 截断后的 TCP 回退。
-- 当前 ICMP macOS 双栈已验证，Linux 适配待实机验证，Windows 暂不支持 ICMP（显示 Unavailable）。
+- macOS ICMP 双栈已验证；Windows 使用系统 `ping.exe`，支持英文/简体中文输出解析，仍待 Windows 实机验收；Linux 适配待实机验证。
 - P1 结果在内存中，各页保留最近一次运行；P0 会话历史保持原语义。
 
 详见 [P1 设计与边界](docs/P1.md) 及 [验收](docs/QA.md)。
@@ -58,7 +71,7 @@ go build -o netscope .
 
 ## P4 路由与性能
 
-- Route Trace：IPv4/IPv6 系统 traceroute，有限重复检测，逐跳统计与单轮详情。
+- Route Trace：IPv4/IPv6 系统路由追踪，有限重复检测，逐跳统计与单轮详情；Windows 使用 `tracert.exe`（每跳三个探测、每探测 500ms 超时；总时限 60/120 秒），原生 Raw Socket 模式禁用。
 - Performance：有限下载/上传/HTTP 流观察，真实应用层速率，双栈或直连/代理顺序对照。
 - IP Inspector：本地网卡和用户指定 IP 信息服务，无默认外部查询。
 - 每次性能任务需确认当前目标和流量预算；应用层字节上限不是线上流量上限。

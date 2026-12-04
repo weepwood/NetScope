@@ -3,6 +3,8 @@ package main
 import "github.com/egoist/mygo/ui"
 
 // Small application-specific monochrome vector icons.
+var brandIcon = navIcon(`<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5.4"/><path d="M12 3v2.2m9.0 6.8h-2.2M12 21v-2.2M3 12h2.2m6.8 0 5.1-3.2"/><path d="m6.7 14.5 3.2 3.1 5.5-2.5"/><circle cx="12" cy="12" r="1.25" fill="currentColor" stroke="none"/>`)
+
 func navIcon(body string) *ui.SVG {
 	return ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">` + body + `</svg>`))
 }

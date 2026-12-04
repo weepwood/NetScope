@@ -245,7 +245,7 @@ func (e Engine) Run(parent context.Context, t Target, family Family) (r Report) 
 		return
 	}
 	req.Close = true
-	req.Header.Set("User-Agent", "NetScope/0.13.0")
+	req.Header.Set("User-Agent", "NetScope/0.13.1")
 	req.Header.Set("Accept", "*/*")
 	if err = req.Write(wire); err != nil {
 		record(3, start, "", err)

@@ -295,6 +295,9 @@ func tcp(ctx context.Context, s Sample, port int) Sample {
 
 var rttRE = regexp.MustCompile(`(?i)\btime[=<]([0-9]+(?:\.[0-9]+)?)\s*ms`)
 var packetRE = regexp.MustCompile(`(?i)\b([0-9]+) packets? transmitted,\s*([0-9]+)(?: packets?)? received\b`)
+var windowsRTTRE = regexp.MustCompile(`(?i)(?:time|時間|时间)\s*[=<]\s*([0-9]+(?:\.[0-9]+)?)\s*(?:ms|毫秒|ミリ秒)`)
+var windowsRTTLessRE = regexp.MustCompile(`(?i)(?:time|時間|时间)\s*<`)
+var windowsPacketRE = regexp.MustCompile(`(?is)(?:Packets|数据包|パケット(?:数)?)\s*[:：].*?(?:Sent|已发送|送信)\s*=\s*([0-9]+).*?(?:Received|已接收|受信)\s*=\s*([0-9]+)`)
 
 func icmp(ctx context.Context, s Sample) Sample {
 	var cmd string
@@ -315,6 +318,13 @@ func icmp(ctx context.Context, s Sample) Sample {
 			flag = "-6"
 		}
 		args = []string{flag, "-n", "-c", "1", "-W", "2"}
+	case "windows":
+		cmd = "ping.exe"
+		flag := "-4"
+		if s.Family == V6 {
+			flag = "-6"
+		}
+		args = []string{flag, "-n", "1", "-w", "2000"}
 	default:
 		s.Status = Unavailable
 		s.Detail = "ICMP adapter not verified on this OS"
@@ -324,7 +334,9 @@ func icmp(ctx context.Context, s Sample) Sample {
 	command := exec.CommandContext(ctx, cmd, args...)
 	command.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
 	// Let ping print actual packet counts on deadline; forced kill after a bounded grace period.
-	command.Cancel = func() error { return command.Process.Signal(os.Interrupt) }
+	if runtime.GOOS != "windows" {
+		command.Cancel = func() error { return command.Process.Signal(os.Interrupt) }
+	}
 	command.WaitDelay = 500 * time.Millisecond
 	output, err := command.CombinedOutput()
 	return parsePing(ctx, s, string(output), err)
@@ -336,7 +348,11 @@ func parsePing(ctx context.Context, s Sample, out string, err error) Sample {
 		s.Detail = "ICMP unavailable: tool missing or permission denied"
 		return s
 	}
-	if m := packetRE.FindStringSubmatch(out); len(m) == 3 {
+	m := packetRE.FindStringSubmatch(out)
+	if len(m) != 3 {
+		m = windowsPacketRE.FindStringSubmatch(out)
+	}
+	if len(m) == 3 {
 		sent, e1 := strconv.Atoi(m[1])
 		received, e2 := strconv.Atoi(m[2])
 		if e1 == nil && e2 == nil && sent == 1 && received >= 0 && received <= 1 {
@@ -347,8 +363,13 @@ func parsePing(ctx context.Context, s Sample, out string, err error) Sample {
 	if s.EchoReceived == 1 {
 		s.Status = OK
 		s.Detail = "ICMP echo reply"
-		if m := rttRE.FindStringSubmatch(out); len(m) == 2 && !strings.Contains(out, "time<") {
-			if v, e := strconv.ParseFloat(m[1], 64); e == nil && v >= 0 && v < 60000 {
+		rtt := rttRE.FindStringSubmatch(out)
+		if len(rtt) != 2 {
+			rtt = windowsRTTRE.FindStringSubmatch(out)
+		}
+		lessThan := windowsRTTLessRE.MatchString(out)
+		if len(rtt) == 2 && !lessThan {
+			if v, e := strconv.ParseFloat(rtt[1], 64); e == nil && v >= 0 && v < 60000 {
 				s.RTT = time.Duration(v * float64(time.Millisecond))
 				s.RTTValid = true
 			}
