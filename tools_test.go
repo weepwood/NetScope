@@ -83,7 +83,7 @@ func TestDNSUIValidationAndLookup(t *testing.T) {
 	if err := tt.Click("Run lookup"); err != nil {
 		t.Fatal(err)
 	}
-	if a.tools.busy || !tt.HasText("Use up to two comma-separated IP resolvers") {
+	if a.tools.busy || !tt.HasText("Use up to two comma-separated DNS endpoints") {
 		t.Fatal(tt.Texts())
 	}
 	a.tools.resolvers = ""
@@ -152,4 +152,25 @@ func TestToolsRenderAndResize(t *testing.T) {
 	capture("p1-dns-dark")
 	tt.SetDark(false)
 	capture("p1-dns-light")
+}
+
+func TestDNSExplicitOnlyAndComparisonUI(t *testing.T) {
+	a := &workspace{page: 4, tools: toolState{dnsHost: "fixture.test", dnsExplicitOnly: true}}
+	tt := ui.NewTester(a.view, 1050, 850)
+	if e := tt.Click("Run lookup"); e != nil {
+		t.Fatal(e)
+	}
+	if a.tools.busy || !tt.HasText("Enter at least one explicit DNS endpoint") {
+		t.Fatal(tt.Texts())
+	}
+	a.tools.query = "fixture.test"
+	a.tools.records = []probe.DNSResult{
+		{Type: "A", Resolver: "127.0.0.1:53", State: "OK", Records: []string{"fixture.test.  192.0.2.10  TTL 1s"}},
+		{Type: "A", Resolver: "tls://127.0.0.1:853", State: "OK", Records: []string{"fixture.test.  192.0.2.11  TTL 2s"}},
+	}
+	tt.SetSize(1050, 850)
+	if !tt.HasText("A · Different observed address sets") {
+		t.Fatal(tt.Texts())
+	}
+	captureAdvanced(t, tt, "p9-dns-compare")
 }

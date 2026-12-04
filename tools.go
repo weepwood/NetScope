@@ -16,6 +16,7 @@ import (
 type toolEvent struct {
 	sample   *probe.Sample
 	dns      *probe.DNSResult
+	hold     *probe.HoldReport
 	finished bool
 	err      error
 }
@@ -23,6 +24,9 @@ type toolState struct {
 	onComplete                      func(*toolState, error)
 	host, port, dnsHost, resolvers  string
 	mode, family, count, recordType int
+	dnsExplicitOnly                 bool
+	holdSeconds                     int
+	hold                            *probe.HoldReport
 	busy, canceling                 bool
 	job                             int // 3 connectivity; 4 DNS
 	cancel                          context.CancelFunc
@@ -61,6 +65,9 @@ func (s *toolState) collect() {
 			if e.sample != nil {
 				s.samples = append(s.samples, *e.sample)
 			}
+			if e.hold != nil {
+				s.hold = e.hold
+			}
 			if e.dns != nil {
 				s.records = append(s.records, *e.dns)
 			}
@@ -89,6 +96,10 @@ func (s *toolState) startProbe() {
 		return
 	}
 	s.job = 3
+	if s.mode == 2 {
+		s.startHold()
+		return
+	}
 	port, e := strconv.Atoi(strings.TrimSpace(s.port))
 	kind := []probe.Kind{probe.TCP, probe.ICMP}[s.mode]
 	if e != nil && kind == probe.TCP {
@@ -106,6 +117,7 @@ func (s *toolState) startProbe() {
 		return
 	}
 	s.samples = nil
+	s.hold = nil
 	s.selectedSample = 0
 	s.config = cfg
 	ctx, cancel, ch := s.begin(3)
@@ -129,13 +141,16 @@ func (s *toolState) startDNS() {
 		s.message = "DNS requires a hostname"
 		return
 	}
-	servers := []string{""}
+	servers := []string{}
+	if !s.dnsExplicitOnly {
+		servers = append(servers, "")
+	}
 	seen := map[string]bool{}
 	if strings.TrimSpace(s.resolvers) != "" {
 		for _, raw := range strings.Split(s.resolvers, ",") {
 			server, e := probe.Resolver(raw)
 			if e != nil || server == "" {
-				s.message = "Use up to two comma-separated IP resolvers"
+				s.message = "Use up to two comma-separated DNS endpoints"
 				return
 			}
 			if !seen[server] {
@@ -144,8 +159,12 @@ func (s *toolState) startDNS() {
 			}
 		}
 	}
-	if len(servers) > 3 {
+	if len(seen) > 2 {
 		s.message = "Use up to two additional resolvers"
+		return
+	}
+	if len(servers) == 0 {
+		s.message = "Enter at least one explicit DNS endpoint"
 		return
 	}
 	kinds := []string{"A", "AAAA", "CNAME"}
@@ -177,13 +196,15 @@ func (a *workspace) connectivity(c *ui.Context) {
 	ui.Scroll(c.Key("probe-scroll")).Grow(1).Padding(22).Gap(16).Children(func() {
 		ui.Column(c).Background(t.Surface).Radius(10).Border(1, t.Border).Padding(14).Gap(10).Children(func() {
 			ui.Row(c).Gap(10).Children(func() {
-				ui.Segmented(c.Key("kind"), &s.mode, a.tr("TCP Ping"), a.tr("ICMP Ping")).Label(a.tr("Probe type")).Disabled(locked)
+				ui.Segmented(c.Key("kind"), &s.mode, a.tr("TCP Ping"), a.tr("ICMP Ping"), a.tr("TCP Hold")).Label(a.tr("Probe type")).Disabled(locked)
 				ui.Spacer(c)
-				ui.Text(c, a.tr("Direct · 2.5 s deadline")).FontSize(11).TextColor(t.TextMuted)
+				if s.mode != 2 {
+					ui.Text(c, a.tr("Direct · 2.5 s deadline")).FontSize(11).TextColor(t.TextMuted)
+				}
 			})
 			ui.Row(c).Gap(8).Children(func() {
 				submit := ui.TextInput(c.Key("host"), &s.host).Label(a.tr("Probe host")).Placeholder(a.tr("Hostname or IP")).Grow(1).MaxLength(253).Disabled(locked).Submitted()
-				if s.mode == 0 {
+				if s.mode != 1 {
 					ui.TextInput(c.Key("port"), &s.port).Label(a.tr("TCP port")).Placeholder(a.tr("443")).Width(70).MaxLength(5).Disabled(locked)
 				}
 				if s.busy && s.job == 3 {
@@ -197,14 +218,30 @@ func (a *workspace) connectivity(c *ui.Context) {
 			ui.Row(c).Gap(12).Wrap().Children(func() {
 				ui.Row(c).Gap(8).Shrink(0).Children(func() {
 					ui.Text(c, a.tr("Address family")).FontSize(11).TextColor(t.TextMuted)
-					ui.Segmented(c.Key("family"), &s.family, a.tr("Auto"), a.tr("IPv4"), a.tr("IPv6"), a.tr("Compare")).Label(a.tr("Probe family")).Disabled(locked)
+					if s.mode == 2 {
+						if s.family > 2 {
+							s.family = 0
+						}
+						ui.Segmented(c.Key("hold-family"), &s.family, a.tr("Auto"), "IPv4", "IPv6").Label(a.tr("Probe family")).Disabled(locked)
+					} else {
+						ui.Segmented(c.Key("family"), &s.family, a.tr("Auto"), a.tr("IPv4"), a.tr("IPv6"), a.tr("Compare")).Label(a.tr("Probe family")).Disabled(locked)
+					}
 				})
 				ui.Row(c).Gap(8).Shrink(0).Children(func() {
-					ui.Text(c, a.tr("Samples / family")).FontSize(11).TextColor(t.TextMuted)
-					ui.Segmented(c.Key("count"), &s.count, a.tr("5"), a.tr("10"), a.tr("20")).Label(a.tr("Sample count")).Disabled(locked)
+					if s.mode == 2 {
+						ui.Text(c, a.tr("Observation window")).FontSize(11).TextColor(t.TextMuted)
+						ui.Segmented(c.Key("hold-seconds"), &s.holdSeconds, "30 s", "60 s", "120 s").Label(a.tr("Observation window")).Disabled(locked)
+					} else {
+						ui.Text(c, a.tr("Samples / family")).FontSize(11).TextColor(t.TextMuted)
+						ui.Segmented(c.Key("count"), &s.count, a.tr("5"), a.tr("10"), a.tr("20")).Label(a.tr("Sample count")).Disabled(locked)
+					}
 				})
 			})
-			ui.Text(c, a.tr("One resolved address per family; comparison alternates IPv4 and IPv6. No privilege escalation.")).FontSize(11).TextColor(t.TextMuted)
+			if s.mode == 2 {
+				ui.Text(c, a.tr("One authorized TCP connection; no application writes or keepalive. Receive cap 64 KiB. Silence does not prove the path is healthy.")).FontSize(11).TextColor(t.TextMuted)
+			} else {
+				ui.Text(c, a.tr("One resolved address per family; comparison alternates IPv4 and IPv6. No privilege escalation.")).FontSize(11).TextColor(t.TextMuted)
+			}
 			if s.job == 3 && s.busy {
 				ui.Text(c, a.tr(map[bool]string{true: "Canceling…", false: "Collecting samples…"}[s.canceling])).FontSize(12).TextColor(t.Accent)
 			}
@@ -212,6 +249,10 @@ func (a *workspace) connectivity(c *ui.Context) {
 				ui.Text(c, a.tr(s.message)).FontSize(12).TextColor(t.TextMuted)
 			}
 		})
+		if s.mode == 2 {
+			a.holdView(c)
+			return
+		}
 		if len(s.samples) == 0 {
 			ui.Column(c).Padding(24).Gap(6).Radius(10).Border(1, t.Border).Children(func() {
 				ui.Text(c, a.tr("Latency measurements")).FontSize(17).Bold()
@@ -463,13 +504,14 @@ func (a *workspace) dnsView(c *ui.Context) {
 				}
 			})
 			ui.Text(c, a.tr("ADDITIONAL RESOLVERS (optional)")).FontSize(11).Bold().TextColor(t.TextMuted)
-			ui.TextInput(c.Key("resolvers"), &s.resolvers).Label(a.tr("DNS resolvers")).Placeholder(a.tr("1.1.1.1, 8.8.8.8")).MaxLength(128).Disabled(locked)
+			ui.TextInput(c.Key("resolvers"), &s.resolvers).Label(a.tr("DNS resolvers")).Placeholder("1.1.1.1, https://dns.example/dns-query").MaxLength(1025).Disabled(locked)
+			ui.Checkbox(c.Key("dns-explicit-only"), &s.dnsExplicitOnly, a.tr("Skip system DNS lookup")).Disabled(locked)
 			ui.Row(c).Gap(10).Children(func() {
 				ui.Segmented(c.Key("types"), &s.recordType, a.tr("All"), a.tr("A"), a.tr("AAAA"), a.tr("CNAME")).Label(a.tr("Record type")).Disabled(locked)
 				ui.Spacer(c)
 				ui.Text(c, a.tr("4 s / query")).FontSize(11).TextColor(t.TextMuted)
 			})
-			ui.Text(c, a.tr("System lookup may use hosts files, search domains and caches. Explicit servers receive plain DNS queries for the exact name; truncated replies use TCP.")).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, a.tr("System lookup may use hosts files and caches. Enter IP[:port], HTTPS DoH URL or tls://host[:port] for DoT. Encrypted queries verify TLS; no proxy or cleartext fallback. Endpoint hostnames may require system DNS.")).FontSize(11).TextColor(t.TextMuted)
 			if s.busy && s.job == 4 {
 				ui.Text(c, a.tr(map[bool]string{true: "Canceling…", false: "Querying resolvers…"}[s.canceling])).FontSize(12).TextColor(t.Accent)
 			}
@@ -482,6 +524,25 @@ func (a *workspace) dnsView(c *ui.Context) {
 			return
 		}
 		ui.Text(c, s.query).FontSize(17).Bold()
+		for _, kind := range []string{"A", "AAAA"} {
+			var explicit []probe.DNSResult
+			for _, r := range s.records {
+				if r.Type == kind && r.Resolver != "System" {
+					explicit = append(explicit, r)
+				}
+			}
+			if len(explicit) == 2 {
+				same, ok := probe.CompareAddressAnswers(explicit[0], explicit[1])
+				if ok {
+					label := "Different observed address sets"
+					if same {
+						label = "Matching observed address sets"
+					}
+					ui.Text(c, kind+" · "+a.tr(label)).FontSize(12).Bold()
+					ui.Text(c, a.tr("Address comparison ignores TTL and order; resolver differences are not proof of DNS manipulation.")).FontSize(11).TextColor(t.TextMuted)
+				}
+			}
+		}
 		for i, r := range s.records {
 			ui.Column(c.Key(fmt.Sprintf("dns-%d", i))).Background(t.Surface).Border(1, t.Border).Radius(8).Padding(12).Gap(6).Children(func() {
 				ui.Row(c).Gap(10).Children(func() {

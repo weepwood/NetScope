@@ -19,7 +19,7 @@ func TestResolverInput(t *testing.T) {
 			t.Fatalf("%q: %q %v", v.input, got, e)
 		}
 	}
-	for _, v := range []string{"dns.example", "https://dns.example", "127.0.0.1:0", "[::1]:99999", "fe80::1%en0"} {
+	for _, v := range []string{"dns.example", "http://dns.example", "127.0.0.1:0", "[::1]:99999", "fe80::1%en0"} {
 		if _, e := Resolver(v); e == nil {
 			t.Errorf("accepted %q", v)
 		}
@@ -48,15 +48,24 @@ func response(q dnsmessage.Message, truncated bool) dnsmessage.Message {
 }
 func dnsServer(t *testing.T, handler func(dnsmessage.Message, bool) dnsmessage.Message) string {
 	t.Helper()
-	tcp, e := net.Listen("tcp4", "127.0.0.1:0")
-	if e != nil {
-		t.Fatal(e)
-	}
-	address := tcp.Addr().String()
-	udp, e := net.ListenPacket("udp4", address)
-	if e != nil {
+	var tcp net.Listener
+	var udp net.PacketConn
+	var address string
+	var e error
+	for i := 0; i < 20; i++ {
+		tcp, e = net.Listen("tcp4", "127.0.0.1:0")
+		if e != nil {
+			t.Fatal(e)
+		}
+		address = tcp.Addr().String()
+		udp, e = net.ListenPacket("udp4", address)
+		if e == nil {
+			break
+		}
 		tcp.Close()
-		t.Fatal(e)
+	}
+	if e != nil {
+		t.Fatalf("allocate shared DNS fixture port: %v", e)
 	}
 	t.Cleanup(func() { udp.Close(); tcp.Close() })
 	go func() {

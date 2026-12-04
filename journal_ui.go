@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"sort"
 	"strconv"
 	"strings"
@@ -108,7 +109,7 @@ func (l *libraryState) save(records []journal.Record) error {
 	return nil
 }
 
-var kinds = []string{"", "Diagnostics", "TCP", "ICMP", "DNS", "HTTP", "TLS", "Proxy", "SSE", "WebSocket", "Monitor TCP", "Monitor HTTP", "Route Trace", "Download", "Upload", "Stability", "IP Inspector"}
+var kinds = []string{"", "Diagnostics", "TCP", "ICMP", "DNS", "HTTP", "TLS", "Proxy", "SSE", "WebSocket", "Monitor TCP", "Monitor HTTP", "Route Trace", "Download", "Upload", "Stability", "IP Inspector", "TCP Hold"}
 var states = []string{"", "OK", "Failed", "Partial", "Canceled", "Unavailable"}
 
 func (l *libraryState) filter() journal.Filter {
@@ -243,6 +244,18 @@ func (l *libraryState) recordDiagnostic(r diagnostic.Report) {
 	l.save([]journal.Record{record})
 }
 func (l *libraryState) recordTools(s *toolState, err error) {
+	if s.job == 3 && s.hold != nil {
+		r := s.hold
+		attempts, success := 0, 0
+		if r.Attempted {
+			attempts = 1
+		}
+		if r.Connected {
+			success = 1
+		}
+		l.save([]journal.Record{{Kind: "TCP Hold", Target: net.JoinHostPort(r.Host, strconv.Itoa(r.Port)), Route: string(r.Family), State: journal.State(r.State), Attempts: attempts, Success: success, Note: fmt.Sprintf("%s; %d received bytes; observed %s", r.Outcome, r.Bytes, r.Observed)}})
+		return
+	}
 	now := time.Now()
 	var records []journal.Record
 	if s.job == 3 {

@@ -73,8 +73,13 @@ func (s *networkState) start(page int) {
 	}
 	switch page {
 	case 11:
-		cfg := network.RouteConfig{Host: s.routeHost, Family: []string{"Auto", "IPv4", "IPv6"}[s.routeFamily], MaxHops: []int{10, 15, 20}[s.routeHops], Rounds: []int{1, 3, 5}[s.routeRounds]}
-		if e := network.ValidateRoute(cfg); e != nil {
+		cfg := network.RouteConfig{Host: s.routeHost, Family: []string{"Auto", "IPv4", "IPv6"}[s.routeFamily], MaxHops: []int{10, 15, 20}[s.routeHops], Rounds: []int{1, 3, 5, 10}[s.routeRounds]}
+		validate := network.ValidateRoute
+		if s.routeRounds == 3 {
+			cfg.MaxHops = 10
+			validate = network.ValidateRouteSeries
+		}
+		if e := validate(cfg); e != nil {
 			s.message[0] = e.Error()
 			return
 		}
@@ -84,7 +89,11 @@ func (s *networkState) start(page int) {
 		ctx, cancel, ch := s.begin(page)
 		go func() {
 			defer cancel()
-			r := network.Trace(ctx, cfg, func(v network.RouteRound) { ch <- networkEvent{round: &v} })
+			trace := network.Trace
+			if cfg.Rounds == 10 {
+				trace = network.TraceSeries
+			}
+			r := trace(ctx, cfg, func(v network.RouteRound) { ch <- networkEvent{round: &v} })
 			ch <- networkEvent{route: &r}
 			ch <- networkEvent{done: true}
 		}()
@@ -238,14 +247,19 @@ func (a *workspace) routeView(c *ui.Context) {
 				})
 				ui.Row(c).Gap(6).Shrink(0).Children(func() {
 					ui.Text(c, a.tr("Hops")).FontSize(11)
-					ui.Segmented(c.Key("route-hops"), &s.routeHops, a.tr("10"), a.tr("15"), a.tr("20")).Disabled(locked)
+					ui.Segmented(c.Key("route-hops"), &s.routeHops, a.tr("10"), a.tr("15"), a.tr("20")).Disabled(locked || s.routeRounds == 3)
 				})
 				ui.Row(c).Gap(6).Shrink(0).Children(func() {
 					ui.Text(c, a.tr("Rounds")).FontSize(11)
-					ui.Segmented(c.Key("route-rounds"), &s.routeRounds, a.tr("1"), a.tr("3"), a.tr("5")).Disabled(locked)
+					ui.Segmented(c.Key("route-rounds"), &s.routeRounds, a.tr("1"), a.tr("3"), a.tr("5"), "10").Disabled(locked)
 				})
 			})
-			ui.Textf(c, a.tr("At most %d hop probes · 60 s overall · numeric system traceroute · no sudo"), []int{10, 15, 20}[s.routeHops]*[]int{1, 3, 5}[s.routeRounds]).FontSize(11).TextColor(t.TextMuted)
+			if s.routeRounds == 3 {
+				s.routeHops = 0
+				ui.Text(c, a.tr("Paced route: 10 rounds × 10 hops, 1 s between rounds, 120 s overall. System traceroute, not native MTR.")).FontSize(11).TextColor(t.TextMuted)
+			} else {
+				ui.Textf(c, a.tr("At most %d hop probes · 60 s overall · numeric system traceroute · no sudo"), []int{10, 15, 20}[s.routeHops]*[]int{1, 3, 5}[s.routeRounds]).FontSize(11).TextColor(t.TextMuted)
+			}
 			a.networkNotice(c, 11)
 		})
 		if s.route != nil {

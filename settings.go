@@ -216,6 +216,7 @@ func (a *workspace) finishRestore(safety string) {
 	a.sessions = sessionState{}
 	a.report = nil
 	a.tools.samples = nil
+	a.tools.hold = nil
 	a.tools.records = nil
 	a.advanced.results = [5]advancedResult{}
 	a.network.route = nil

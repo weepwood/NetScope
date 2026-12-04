@@ -3,6 +3,7 @@ package probe
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -27,6 +28,9 @@ func Resolver(raw string) (string, error) {
 	if raw == "" {
 		return "", nil
 	}
+	if strings.Contains(raw, "://") {
+		return encryptedResolver(raw)
+	}
 	var address netip.AddrPort
 	if ip, e := netip.ParseAddr(raw); e == nil {
 		address = netip.AddrPortFrom(ip.Unmap(), 53)
@@ -48,8 +52,11 @@ type rcodeError struct{ code dnsmessage.RCode }
 
 func (e rcodeError) Error() string { return fmt.Sprintf("DNS RCODE: %s", e.code) }
 
-func Lookup(ctx context.Context, host, server, kind string) (r DNSResult) {
-	r = DNSResult{Type: kind, Resolver: server, State: "Failed"}
+func Lookup(ctx context.Context, host, server, kind string) DNSResult {
+	return lookup(ctx, host, server, kind, nil)
+}
+func lookup(ctx context.Context, host, server, kind string, trust *tls.Config) (r DNSResult) {
+	r = DNSResult{Type: kind, State: "Failed"}
 	started := time.Now()
 	defer func() { r.Duration = time.Since(started) }()
 	host, e := Host(host)
@@ -66,7 +73,7 @@ func Lookup(ctx context.Context, host, server, kind string) (r DNSResult) {
 		r.Detail = e.Error()
 		return r
 	}
-	r.Resolver = server
+	r.Resolver = resolverLabel(server)
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	if server == "" {
@@ -94,7 +101,7 @@ func Lookup(ctx context.Context, host, server, kind string) (r DNSResult) {
 		}
 	} else {
 		var matching bool
-		r.Records, r.Detail, matching, e = exchange(ctx, host, server, kind)
+		r.Records, r.Detail, matching, e = exchangeTrusted(ctx, host, server, kind, trust)
 		if e == nil && !matching {
 			r.State = "No data"
 			if len(r.Records) > 0 {
@@ -139,6 +146,9 @@ func Lookup(ctx context.Context, host, server, kind string) (r DNSResult) {
 	return r
 }
 func exchange(ctx context.Context, host, server, kind string) ([]string, string, bool, error) {
+	return exchangeTrusted(ctx, host, server, kind, nil)
+}
+func exchangeTrusted(ctx context.Context, host, server, kind string, trust *tls.Config) ([]string, string, bool, error) {
 	typ, ok := map[string]dnsmessage.Type{"A": dnsmessage.TypeA, "AAAA": dnsmessage.TypeAAAA, "CNAME": dnsmessage.TypeCNAME}[kind]
 	if !ok {
 		return nil, "", false, fmt.Errorf("unsupported record type")
@@ -152,6 +162,9 @@ func exchange(ctx context.Context, host, server, kind string) ([]string, string,
 		return nil, "", false, e
 	}
 	q := dnsmessage.Message{Header: dnsmessage.Header{ID: binary.BigEndian.Uint16(id[:]), RecursionDesired: true}, Questions: []dnsmessage.Question{{Name: name, Type: typ, Class: dnsmessage.ClassINET}}}
+	if strings.HasPrefix(server, "https://") {
+		q.ID = 0
+	}
 	wire, e := q.Pack()
 	if e != nil {
 		return nil, "", false, e
@@ -197,23 +210,33 @@ func exchange(ctx context.Context, host, server, kind string) ([]string, string,
 		if e != nil {
 			return result, e
 		}
-		if !result.Response || result.ID != q.ID || len(result.Questions) != 1 || !strings.EqualFold(result.Questions[0].Name.String(), name.String()) || result.Questions[0].Type != typ || result.Questions[0].Class != dnsmessage.ClassINET {
+		if !result.Response || result.OpCode != q.OpCode || result.ID != q.ID || len(result.Questions) != 1 || !strings.EqualFold(result.Questions[0].Name.String(), name.String()) || result.Questions[0].Type != typ || result.Questions[0].Class != dnsmessage.ClassINET {
 			return result, fmt.Errorf("DNS response does not match query")
 		}
 		return result, nil
 	}
-	m, e := transfer("udp")
+	var m dnsmessage.Message
+	transport := "UDP"
+	if strings.Contains(server, "://") {
+		var payload []byte
+		payload, transport, e = encryptedExchange(ctx, server, wire, trust)
+		if e == nil {
+			e = m.Unpack(payload)
+		}
+		if e == nil && (!m.Response || m.OpCode != q.OpCode || m.ID != q.ID || len(m.Questions) != 1 || !strings.EqualFold(m.Questions[0].Name.String(), name.String()) || m.Questions[0].Type != typ || m.Questions[0].Class != dnsmessage.ClassINET) {
+			e = fmt.Errorf("DNS response does not match query")
+		}
+	} else {
+		m, e = transfer("udp")
+		if e == nil && m.Truncated {
+			m, e = transfer("tcp")
+			transport = "TCP fallback"
+		}
+	}
 	if e != nil {
 		return nil, "", false, e
 	}
-	transport := "UDP"
-	if m.Truncated {
-		m, e = transfer("tcp")
-		transport = "TCP fallback"
-		if e != nil {
-			return nil, "", false, e
-		}
-	}
+
 	if m.Truncated {
 		return nil, "", false, fmt.Errorf("truncated DNS response")
 	}

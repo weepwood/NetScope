@@ -106,3 +106,5 @@ go build -o netscope .
 - 独立会话 ID、最多 100 项结构化归档，证据规则、阶段时间轴、TCP 采样和路由矩阵；不虚构故障归因。
 - SQLite schema 3 与 v1/v2/v3 备份兼容，旧版回退须使用升级前独立数据副本；证据含观测 IP，仍为未加密本地存储。
 - 详见 [P9](docs/P9.md) 与 [验收](docs/QA.md)。
+
+P9 补充：DNS Inspector 支持显式 DoH/DoT 与地址集合对照；Connectivity 新增 30/60/120 秒 TCP Hold；Route Trace 新增十轮有节奏的有限系统路由模式。真正原生 MTR 与 HTTP/3 仍待开发。

@@ -234,7 +234,23 @@ func Trace(parent context.Context, c RouteConfig, emit func(RouteRound)) RouteRe
 }
 
 // TracePaced retains a single resolved destination and bounds the entire run.
-func TracePaced(parent context.Context, c RouteConfig, interval time.Duration, emit func(RouteRound)) (r RouteReport) {
+func TracePaced(parent context.Context, c RouteConfig, interval time.Duration, emit func(RouteRound)) RouteReport {
+	return traceBounded(parent, c, interval, 60*time.Second, false, emit)
+}
+
+// TraceSeries is deliberately a finite, paced system-traceroute series, not MTR.
+func TraceSeries(parent context.Context, c RouteConfig, emit func(RouteRound)) RouteReport {
+	return traceBounded(parent, c, time.Second, 120*time.Second, true, emit)
+}
+func ValidateRouteSeries(c RouteConfig) error {
+	if c.Rounds != 10 || c.MaxHops != 10 {
+		return errors.New("paced route requires 10 rounds of at most 10 hops")
+	}
+	copy := c
+	copy.Rounds = 5
+	return ValidateRoute(copy)
+}
+func traceBounded(parent context.Context, c RouteConfig, interval, budget time.Duration, series bool, emit func(RouteRound)) (r RouteReport) {
 	start := time.Now()
 	defer func() { r.Duration = time.Since(start) }()
 	r = RouteReport{Target: strings.TrimSpace(c.Host), Family: c.Family, State: "Unavailable"}
@@ -242,12 +258,16 @@ func TracePaced(parent context.Context, c RouteConfig, interval time.Duration, e
 		r.Detail = "invalid route interval"
 		return
 	}
-	if e := ValidateRoute(c); e != nil {
+	validate := ValidateRoute
+	if series {
+		validate = ValidateRouteSeries
+	}
+	if e := validate(c); e != nil {
 		r.Detail = e.Error()
 		return
 	}
 	// Entire job bounded, including DNS and repeated traces.
-	ctx, cancel := context.WithTimeout(parent, 60*time.Second)
+	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	resolveCtx, stop := context.WithTimeout(ctx, 5*time.Second)
 	addr, f, e := resolveRoute(resolveCtx, c.Host, c.Family)
