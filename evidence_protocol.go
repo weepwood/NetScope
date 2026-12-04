@@ -43,7 +43,8 @@ func summarizeEvents(events []protocol.Event, total, threshold time.Duration) ev
 	m.Gaps = len(gaps)
 	if len(gaps) > 0 {
 		sort.Slice(gaps, func(i, j int) bool { return gaps[i] < gaps[j] })
-		m.Median = gaps[(len(gaps)-1)/2]
+		lo, hi := gaps[(len(gaps)-1)/2], gaps[len(gaps)/2]
+		m.Median = lo + (hi-lo)/2
 		m.Max = gaps[len(gaps)-1]
 	}
 	return m
@@ -132,7 +133,11 @@ func (a *workspace) protocolPair(c *ui.Context, key, title string, x, y protocol
 		ui.Row(c).Gap(8).Children(func() {
 			ui.Text(c, a.tr(title)).FontSize(15).Bold().Grow(1)
 			if ui.Button(c, a.tr("Copy comparison")).Clicked() {
-				a.copyText(c, "A\n"+x.Text()+"\nB\n"+y.Text())
+				note := "Previous run matches origin, route and request number only. Paths and other settings may differ."
+				if routes {
+					note = "Route tests are sequential. Proxy DNS and tunnel internals are not directly measured; stage durations are not additive."
+				}
+				a.copyText(c, "A\n"+x.Text()+"\nB\n"+y.Text()+"\n"+note)
 			}
 		})
 		ui.Text(c, x.Target+" · "+fmt.Sprintf(a.tr("Request %d"), x.Request)).FontSize(11).TextColor(t.TextMuted)

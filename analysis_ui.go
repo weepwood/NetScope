@@ -170,12 +170,14 @@ func (a *workspace) applyPreset(p journal.TargetPreset, page int) {
 		a.tools.host = t.host
 		a.tools.port = t.port
 		a.tools.family = p.Family
-	case 5:
-		a.advanced.form(5).target = t.origin
-		a.advanced.form(5).deadline = p.Deadline
-	case 6:
-		a.advanced.form(6).target = net.JoinHostPort(t.host, t.port)
-		a.advanced.form(6).deadline = p.Deadline
+	case 5, 6:
+		// Presets represent a direct target, not an implicit authorization to reuse
+		// a proxy, its credentials, or an earlier comparison configuration.
+		f := a.advanced.form(page)
+		*f = advancedForm{initialized: true, target: t.origin, deadline: p.Deadline}
+		if page == 6 {
+			f.target = net.JoinHostPort(t.host, t.port)
+		}
 	default:
 		return
 	}
@@ -234,7 +236,7 @@ func (a *workspace) targetsView(c *ui.Context) {
 				a.savePreset()
 			}
 		})
-		ui.Text(c, a.tr("Family applies to diagnostics and probes; deadline applies to HTTP/TLS. Applying never starts a request.")).FontSize(11).TextColor(t.TextMuted)
+		ui.Text(c, a.tr("Family applies to diagnostics and probes; deadline applies to HTTP/TLS. HTTP/TLS presets reset proxy and request options. Applying never starts a request.")).FontSize(11).TextColor(t.TextMuted)
 	})
 	for _, p := range s.presets {
 		ui.Column(c.Key(fmt.Sprintf("preset-%d", p.ID))).Padding(12).Gap(7).Background(t.Surface).Border(1, t.Border).Radius(cardRadius).Children(func() {
@@ -409,7 +411,7 @@ func recordTime(r journal.Record) string {
 	return fmt.Sprintf("%.2f ms", *r.LatencyMS)
 }
 func recordSummary(r journal.Record) string {
-	return fmt.Sprintf("#%d %s | %s | %s | %s | %s\n%s\n%s", r.ID, r.At.Format("2006-01-02T15:04:05Z07:00"), r.Kind, r.Target, r.Route, r.State, r.Note, r.Anomaly)
+	return fmt.Sprintf("#%d %s | %s | %s | %s | %s\nDuration: %s; HTTP status: %s; successes: %d/%d\n%s\n%s", r.ID, r.At.Format(time.RFC3339Nano), r.Kind, r.Target, r.Route, r.State, recordTime(r), httpStatusText(r.HTTPStatus), r.Success, r.Attempts, r.Note, r.Anomaly)
 }
 func comparableRecords(a, b journal.Record) bool {
 	if a.ID <= 0 || b.ID <= 0 || a.ID == b.ID || a.Kind != b.Kind || a.Target != b.Target || a.Route != b.Route || a.TaskID != b.TaskID || a.State != "OK" || b.State != "OK" || a.LatencyMS == nil || b.LatencyMS == nil {
@@ -462,7 +464,7 @@ func (a *workspace) historyCompare(c *ui.Context) {
 		}
 		ui.Text(c, a.tr("Different times and hidden configuration may affect results; differences do not establish a cause.")).FontSize(11).TextColor(t.TextMuted)
 		if ui.Button(c, a.tr("Copy comparison")).Clicked() {
-			a.copyText(c, "A\n"+recordSummary(*x)+"\nB\n"+recordSummary(*y))
+			a.copyText(c, historyComparisonText(*x, *y))
 		}
 	}
 }
@@ -479,4 +481,15 @@ func selectionID(id int64) string {
 		return "—"
 	}
 	return fmt.Sprintf("#%d", id)
+}
+
+// Include comparison limitations in copied evidence, not only in the UI.
+func historyComparisonText(a, b journal.Record) string {
+	out := "A · Baseline\n" + recordSummary(a) + "\nB · Candidate\n" + recordSummary(b)
+	if comparableRecords(a, b) {
+		out += fmt.Sprintf("\nObserved duration difference B − A: %+.2f ms", *b.LatencyMS-*a.LatencyMS)
+	} else {
+		out += "\nNo comparable duration delta for these observations."
+	}
+	return out + "\nDifferent times and hidden configuration may affect results; differences do not establish a cause."
 }

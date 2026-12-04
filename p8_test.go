@@ -108,7 +108,7 @@ func TestEvidencePresetsAndRelatedUI(t *testing.T) {
 func TestEventCadenceAndPairing(t *testing.T) {
 	es := []protocol.Event{{Index: 1, At: 100 * time.Millisecond, Bytes: 2}, {Index: 2, At: 2100 * time.Millisecond, Bytes: 3}, {Index: 3, At: 2105 * time.Millisecond, Bytes: 5}}
 	m := summarizeEvents(es, 3*time.Second, time.Second)
-	if m.Count != 3 || m.Gaps != 2 || m.Long != 1 || m.Burst != 1 || m.Bytes != 10 || m.Max != 2*time.Second || m.Median != 5*time.Millisecond || m.Tail != 895*time.Millisecond {
+	if m.Count != 3 || m.Gaps != 2 || m.Long != 1 || m.Burst != 1 || m.Bytes != 10 || m.Max != 2*time.Second || m.Median != 1002500*time.Microsecond || m.Tail != 895*time.Millisecond {
 		t.Fatal(m)
 	}
 	x := protocol.Report{Mode: protocol.HTTP, Target: "https://fixture.test", Route: "Direct", Request: 1}

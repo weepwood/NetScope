@@ -430,6 +430,9 @@ func (t *recorder) snapshot(r *Report) {
 }
 func (r Report) Text() string {
 	var b strings.Builder
+	if !r.Started.IsZero() {
+		fmt.Fprintf(&b, "Started: %s\n", r.Started.Format(time.RFC3339Nano))
+	}
 	fmt.Fprintf(&b, "%s | %s | %s | request %d\n%s · %s · %s\n", r.Mode, r.Target, r.Route, r.Request, r.State, r.HTTPVersion, r.Error)
 	fmt.Fprintf(&b, "DNS: %s\nRemote peer: %s; reused=%t; total=%s; status=%d; bytes=%d\n", r.DNSPosition, r.Remote, r.Reused, r.Total.Round(time.Microsecond), r.Status, r.Bytes)
 	if r.HasFirstByte {
