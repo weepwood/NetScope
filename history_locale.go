@@ -2,7 +2,22 @@ package main
 
 func init() {
 	for key, value := range map[string]string{
-		"Export %s summary": "导出 %s 统计",
+		"Select…":                "多选…",
+		"Remove…":                "删除…",
+		"Select page":            "全选本页",
+		"Deselect page":          "取消全选",
+		"Select observation #%d": "选择记录 #%d",
+		"Select observations on this page for removal": "选择本页要删除的记录",
+		"Review removal…":                              "核对删除…",
+		"Cancel selection":                             "退出多选",
+		"Remove selected observations?":                "确定删除所选记录？",
+		"Remove %d · Keep %d":                          "删除 %d 条 · 保留 %d 条",
+		"This cannot be undone. Trends will update. Sessions, monitors, presets and files are kept.": "删除后无法撤销，趋势会重新计算。会话、监控定义、预设和文件仍会保留。",
+		"Confirm removal":                                         "确认删除所选记录",
+		"Selected observations removed":                           "已删除所选记录",
+		"Could not remove observations. No changes were saved.":   "未能删除所选记录，原有数据已保留。",
+		"Pause monitors before changing local data or exporting.": "导出或更改本地数据前，请先暂停监控。",
+		"Export %s summary":                                       "导出 %s 统计",
 		"Observations and saved sessions share this setting. Backup and export files are kept separately.": "观测记录与已保存会话共用保留期限，备份和导出文件单独保留。",
 		"Checking expired data…":                                                         "正在统计过期数据…",
 		"Expired observations %d · Expired sessions %d":                                  "将删除 %d 条过期记录和 %d 个过期会话",

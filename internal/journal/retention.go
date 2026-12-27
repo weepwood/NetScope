@@ -76,24 +76,35 @@ func (s *Store) setRetention(ctx context.Context, days int, at time.Time, previe
 	return pruneAndCommit(ctx, tx, at)
 }
 
-func (s *Store) ClearReviewed(ctx context.Context, expected ClearReview) error {
+func (expected ClearReview) check(ctx context.Context, tx dbQuery) error {
 	if expected.Total <= 0 {
 		return ErrHistoryChanged
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 	var current ClearReview
-	if err = tx.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM records), "+revisionColumns).
+	if err := tx.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM records), "+revisionColumns).
 		Scan(&current.Total, &current.revision.local, &current.revision.external); err != nil {
 		return err
 	}
 	if current != expected {
 		return ErrHistoryChanged
 	}
-	if _, err = tx.ExecContext(ctx, "DELETE FROM records"); err != nil {
+	return nil
+}
+
+func (s *Store) ClearReviewed(ctx context.Context, expected ClearReview) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = expected.check(ctx, tx); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, "DELETE FROM records")
+	if err != nil {
+		return err
+	}
+	if err = expectDeleted(result, expected.Total); err != nil {
 		return err
 	}
 	return tx.Commit()

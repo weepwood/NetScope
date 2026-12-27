@@ -96,6 +96,15 @@ type activityView struct {
 	stop          func()
 }
 
+func (a *workspace) pauseMonitorsHint(c *ui.Context) {
+	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, a.tr("Pause monitors before changing local data or exporting.")).Grow(1).MinWidth(0).FontSize(11).TextColor(c.Theme().Warning)
+		if ui.Button(c, a.tr("Pause all")).Clicked() {
+			a.library.scheduler.PauseAll()
+		}
+	})
+}
+
 func (a *workspace) activity() activityView {
 	switch {
 	case a.storageBusy():

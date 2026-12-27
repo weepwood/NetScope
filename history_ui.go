@@ -54,6 +54,10 @@ func (a *workspace) historyControls(c *ui.Context) {
 				label = "%d saved observation"
 			}
 			ui.Textf(c, a.tr(label), l.history.Total).FontSize(16).Bold().Grow(1)
+			if l.removal.ids != nil {
+				ui.Text(c, a.tr("Current page")).FontSize(12).TextColor(t.TextMuted)
+				return
+			}
 			if ui.Button(c, a.tr("Data retention")).Disabled(a.storageBusy() || l.reloading).Clicked() {
 				l.openRetention()
 			}
@@ -61,6 +65,10 @@ func (a *workspace) historyControls(c *ui.Context) {
 				l.applyFilters()
 			}
 		})
+		if l.removal.ids != nil {
+			a.removalToolbar(c)
+			return
+		}
 		if l.filterTask != 0 {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Textf(c, a.tr("Monitor · %s"), l.filterTaskName).Grow(1).FontSize(12).Bold().SingleLine().Tooltip(l.filterTaskName)
@@ -120,6 +128,10 @@ func (a *workspace) historyControls(c *ui.Context) {
 				ui.Textf(c, a.tr(label), len(l.cursors)+1, n, p.Matched).FontSize(11).TextColor(t.TextMuted)
 			}
 			ui.Spacer(c)
+			if ui.Button(c, a.tr("Select…")).Disabled(!a.mayRemoveHistory()).Tooltip(a.tr("Select observations on this page for removal")).Clicked() {
+				l.removal = observationPicker{ids: make(map[int64]bool)}
+				l.selectedRecord = 0
+			}
 			if ui.Button(c, a.tr("Export…")).Disabled(!canMove || a.storageLocked() || p.Matched == 0).Tooltip(a.tr("Export filtered history")).Clicked() {
 				l.exportFormat, l.exportScope = 0, int(journal.ExportLatest)
 				l.exportSummary = false
@@ -128,6 +140,9 @@ func (a *workspace) historyControls(c *ui.Context) {
 		})
 		if l.through > 0 {
 			ui.Text(c, a.tr("Results pinned while paging. Refresh to include new observations.")).FontSize(11).TextColor(t.TextMuted)
+		}
+		if l.scheduler.EnabledCount() > 0 {
+			a.pauseMonitorsHint(c)
 		}
 	})
 }

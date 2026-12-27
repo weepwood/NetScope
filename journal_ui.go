@@ -831,6 +831,9 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 		for _, r := range l.history.Records {
 			ui.Column(c.Key(fmt.Sprintf("record-%d", r.ID))).Padding(10).Gap(5).Radius(8).Background(t.Surface).Border(1, t.Border).Children(func() {
 				ui.Row(c).Gap(8).Children(func() {
+					if l.removal.ids != nil {
+						a.removalCheck(c, r)
+					}
 					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 						ui.Text(c, a.tr(r.Kind)+" · "+r.Target).FontSize(12).Bold().SingleLine().Tooltip(r.Target)
 						ui.Text(c, r.At.Local().Format("01-02 15:04:05")+" · "+a.historyRoute(r.Route)).FontSize(10).TextColor(t.TextMuted).SingleLine()
@@ -863,7 +866,7 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 						ui.Text(c, r.At.Local().Format("2006-01-02 15:04:05 MST")+" · "+a.historyRoute(r.Route)).FontSize(11).TextColor(t.TextMuted)
 						a.recordFacts(c, r)
 						ui.Text(c, r.Note).FontSize(11).TextColor(t.TextMuted)
-						ui.Row(c).Gap(8).Children(func() {
+						ui.Row(c).Gap(8).Wrap().Children(func() {
 							if ui.Button(c, a.tr("Copy summary")).Clicked() {
 								a.copyText(c, recordSummary(r))
 							}
@@ -872,6 +875,9 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 							}
 							if ui.Button(c, a.tr("Copy target")).Clicked() {
 								a.copyText(c, r.Target)
+							}
+							if l.removal.ids == nil && ui.Button(c, a.tr("Remove…")).TextColor(t.Danger).Disabled(!a.mayRemoveHistory()).Clicked() {
+								a.reviewRemoval(r.ID)
 							}
 						})
 					})
@@ -884,5 +890,7 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 		a.exportDialog(c)
 	} else if l.retentionOpen {
 		a.retentionDialog(c)
+	} else if l.removal.open {
+		a.removalDialog(c)
 	}
 }

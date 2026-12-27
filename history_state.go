@@ -10,6 +10,7 @@ import (
 )
 
 type historyState struct {
+	removal                               observationPicker
 	clearReview                           journal.ClearReview
 	scroll                                ui.ScrollState
 	retentionOpen                         bool
@@ -60,6 +61,7 @@ func (l *libraryState) resetFilters() {
 }
 
 func (l *libraryState) reloadHistory() {
+	l.removal = observationPicker{}
 	l.confirmClear = false
 	l.confirmRetention = 0
 	l.selectedRecord = 0
@@ -135,6 +137,10 @@ func (l *libraryState) refreshSync() {
 }
 
 func (l *libraryState) applyRefresh(v libraryRefreshSnapshot) {
+	if (l.removal.ids != nil || l.removal.open) && l.history.ClearReview != v.history.ClearReview {
+		l.removal = observationPicker{}
+		l.notice = "Local data changed. Review the selection again."
+	}
 	l.latest = v.latest
 	l.series = v.series
 	l.history = v.history

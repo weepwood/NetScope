@@ -55,6 +55,7 @@ func (a *workspace) changePage(page int) {
 	a.settings.showCheck = false
 	a.settings.picker = backupPicker{}
 	a.library.exportOpen = false
+	a.library.removal = observationPicker{}
 	a.library.retentionOpen = false
 	a.library.resetRetention()
 	a.library.confirmDelete = 0
@@ -79,7 +80,7 @@ func (a *workspace) changePage(page int) {
 
 func (a *workspace) dialogOpen() bool {
 	return a.commands.open || a.shortcutsOpen || a.settings.confirm || a.settings.showCheck ||
-		a.settings.picker.open || a.sessions.archive.confirm || a.library.exportOpen || a.library.retentionOpen
+		a.settings.picker.open || a.sessions.archive.confirm || a.library.exportOpen || a.library.retentionOpen || a.library.removal.open
 }
 
 func (a *workspace) shortcuts(c *ui.Context) {
