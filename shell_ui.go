@@ -171,6 +171,8 @@ func (a *workspace) statusBar(c *ui.Context) {
 			color = t.Accent
 		} else if a.library.problem != "" || result && (a.lastTask.label == "Task stopped with an error" || a.lastTask.label == "Session not saved") {
 			color = t.Danger
+		} else if result && (a.lastTask.label == "Task timed out" || a.lastTask.label == "Finished with warnings") {
+			color = t.Warning
 		} else if result {
 			color = t.Accent
 		}

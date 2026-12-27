@@ -72,14 +72,8 @@ func (a *workspace) collect() {
 	case r := <-a.done:
 		a.running = false
 		a.canceling = false
-		outcome := taskResult(nil, "")
-		for _, step := range r.Steps {
-			if step.State == "Canceled" {
-				outcome = taskResult(nil, step.State)
-				break
-			}
-		}
-		a.receipt(0, outcome)
+		_, state := a.diagnosticSummary(r)
+		a.receipt(0, taskResult(nil, state))
 		a.cancel = nil
 		a.done = nil
 		a.report = &r
@@ -229,7 +223,10 @@ func (a *workspace) reportView(c *ui.Context, r diagnostic.Report) {
 		for i, label := range []string{"REMOTE ADDRESS", "TOTAL ELAPSED", "HTTP STATUS"} {
 			ui.Column(c.Key(label)).Grow(1).Basis(0).MinWidth(0).Padding(12).Gap(7).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Children(func() {
 				ui.Text(c, a.tr(label)).FontSize(10).Bold().TextColor(t.TextMuted)
-				ui.Text(c, a.tr(values[i])).FontSize(16).Bold().FontFeatures("tnum").SingleLine().Tooltip(a.tr(values[i]))
+				value := ui.Text(c, a.tr(values[i])).FontSize(16).Bold().FontFeatures("tnum").SingleLine().Tooltip(a.tr(values[i]))
+				if i == 2 && r.StatusCode >= 400 {
+					value.TextColor(t.Warning)
+				}
 			})
 		}
 	})
@@ -248,10 +245,10 @@ func (a *workspace) reportView(c *ui.Context, r diagnostic.Report) {
 			ui.Row(c.Key(s.Name)).Padding(13).Gap(12).AlignItems(ui.Start).Children(func() {
 				ui.Column(c).Width(82).Gap(4).Children(func() {
 					ui.Text(c, s.Name).FontSize(14).Bold()
-					color := statusColor(t, s.State)
-					ui.Text(c, a.tr(s.State)).FontSize(11).Bold().TextColor(color)
+					label, state := diagnosticStageState(s, r.StatusCode)
+					ui.Text(c, a.tr(label)).FontSize(11).Bold().TextColor(statusColor(t, state))
 				})
-				ui.Text(c, s.Detail).Grow(1).MinWidth(0).FontSize(12).TextColor(t.TextMuted)
+				ui.Text(c, a.diagnosticStageDetail(s, r.StatusCode)).Grow(1).MinWidth(0).FontSize(12).TextColor(t.TextMuted)
 				a.stageTiming(c, s, r.Total)
 			})
 		}

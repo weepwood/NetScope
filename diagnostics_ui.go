@@ -139,6 +139,23 @@ func (a *workspace) diagnosticSummary(r diagnostic.Report) (string, string) {
 	}
 }
 
+func diagnosticStageState(s diagnostic.Step, code int) (string, string) {
+	if s.Name == "HTTP" && s.State == "OK" && code > 0 {
+		if code >= 400 {
+			return "Received", "Partial"
+		}
+		return "Received", "OK"
+	}
+	return s.State, s.State
+}
+
+func (a *workspace) diagnosticStageDetail(s diagnostic.Step, code int) string {
+	if s.Name == "HTTP" && s.State == "OK" && code > 0 {
+		return fmt.Sprintf(a.tr("HTTP %d · Headers received, body not read."), code)
+	}
+	return a.tr(s.Detail)
+}
+
 func (a *workspace) reportHeader(c *ui.Context, r diagnostic.Report) {
 	t := c.Theme()
 	if a.reportNote != "" {

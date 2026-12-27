@@ -845,7 +845,7 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 						ui.Text(c, a.tr(r.Kind)+" · "+r.Target).FontSize(12).Bold().SingleLine().Tooltip(r.Target)
 						ui.Text(c, r.At.Local().Format("01-02 15:04:05")+" · "+a.historyRoute(r.Route)).FontSize(10).TextColor(t.TextMuted).SingleLine()
 					})
-					a.statusText(c, r.State)
+					a.observationStatus(c, r)
 					latency := "—"
 					if r.LatencyMS != nil {
 						latency = fmt.Sprintf("%.2f ms", *r.LatencyMS)

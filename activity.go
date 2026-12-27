@@ -16,8 +16,12 @@ func taskResult(err error, state string) string {
 	switch {
 	case errors.Is(err, context.Canceled) || state == "Canceled":
 		return "Task canceled"
-	case err != nil:
+	case errors.Is(err, context.DeadlineExceeded) || state == "Timeout":
+		return "Task timed out"
+	case err != nil || state == "Failed":
 		return "Task stopped with an error"
+	case state == "Partial" || state == "Incomplete":
+		return "Finished with warnings"
 	default:
 		return "Task finished"
 	}

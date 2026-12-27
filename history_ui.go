@@ -12,6 +12,20 @@ import (
 
 var periods = []string{"All time", "Last 24 hours", "Last 7 days", "Last 30 days"}
 
+func (a *workspace) observationStatus(c *ui.Context, r journal.Record) {
+	// A valid HTTP response is transport evidence. Surface its status even
+	// when the persisted connection outcome is OK.
+	if r.HTTPStatus > 0 && (r.State == "OK" || r.State == "Complete") {
+		color := c.Theme().Success
+		if r.HTTPStatus >= 400 {
+			color = c.Theme().Warning
+		}
+		ui.Textf(c, "HTTP %d", r.HTTPStatus).FontSize(11).Bold().TextColor(color).Tooltip(fmt.Sprintf(a.tr("HTTP status %d"), r.HTTPStatus))
+		return
+	}
+	a.statusText(c, r.State)
+}
+
 func (a *workspace) historyRoute(route string) string {
 	switch route {
 	case "System":

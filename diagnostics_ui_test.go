@@ -82,6 +82,9 @@ func TestChangedInputsAndCloseReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt := ui.NewTester(a.view, 1050, 785)
+	if !tt.HasText("Received") || !tt.HasText("HTTP 503 · Headers received, body not read.") {
+		t.Fatal(tt.Texts())
+	}
 	if err := tt.Click("Target URL"); err != nil {
 		t.Fatal(err)
 	}
@@ -109,5 +112,30 @@ func TestChangedInputsAndCloseReport(t *testing.T) {
 	}
 	if count, err := a.library.store.Count(t.Context()); err != nil || count != 1 {
 		t.Fatal("closing report deleted history", count, err)
+	}
+}
+
+func TestHTTPErrorStateInHistoryAndReceipts(t *testing.T) {
+	a := libraryWorkspace(t)
+	a.navigate(1)
+	a.running = true
+	a.done = make(chan diagnostic.Report, 1)
+	step := diagnostic.Step{Name: "HTTP", State: "OK"}
+	a.done <- diagnostic.Report{Started: time.Now(), Target: "https://fixture.test:443", StatusCode: 503, Steps: []diagnostic.Step{step}}
+	a.collect()
+	waitDB(t, a)
+	if a.lastTask.label != "Finished with warnings" {
+		t.Fatal(a.lastTask)
+	}
+	refreshDB(t, a)
+	tt := ui.NewTester(a.view, 1050, 720)
+	if !tt.HasText("HTTP 503") || len(a.library.history.Records) != 1 || a.library.history.Records[0].State != "OK" {
+		t.Fatal(tt.Texts())
+	}
+	if label, state := diagnosticStageState(step, 503); label != "Received" || state != "Partial" {
+		t.Fatal(label, state)
+	}
+	if taskResult(nil, "Failed") != "Task stopped with an error" || taskResult(nil, "Timeout") != "Task timed out" {
+		t.Fatal("misleading task receipt")
 	}
 }

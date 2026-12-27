@@ -343,7 +343,7 @@ func (a *workspace) relatedView(c *ui.Context) {
 			row.Children(func() {
 				ui.Row(c).Gap(7).Wrap().Children(func() {
 					ui.Text(c, a.tr(r.Kind)+" · "+r.Target).Grow(1).MinWidth(0).SingleLine().Tooltip(r.Target).FontSize(12).Bold()
-					a.statusText(c, r.State)
+					a.observationStatus(c, r)
 					if ui.Button(c, "A").Tooltip(a.tr("Set baseline")).Disabled(s.baseline == r.ID).Clicked() {
 						s.baseline = r.ID
 						if s.candidate == r.ID {
