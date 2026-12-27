@@ -4,33 +4,39 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing GitHub Release tag to attach the Windows x64 installer to
-        required: true
+        description: Existing release tag. Leave empty to verify the selected branch or commit.
+        required: false
         type: string
       verify_only:
-        description: Run all checks and the install smoke test without uploading assets
+        description: Run tests and the install smoke test only. Uncheck to publish to the specified release.
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: write
 
 concurrency:
-  group: windows-release-${{ inputs.release_tag }}
+  group: windows-release-${{ inputs.release_tag || github.ref }}
   cancel-in-progress: false
 
 jobs:
   build-and-upload:
-    name: Build and publish Windows x64 installer
+    name: ${{ inputs.verify_only && 'Verify Windows x64' || 'Publish Windows x64 installer' }}
     runs-on: windows-latest
     timeout-minutes: 35
     env:
       RELEASE_TAG: ${{ inputs.release_tag }}
+      VERIFY_ONLY: ${{ inputs.verify_only }}
     steps:
-      - name: Check out the release source
+      - name: Require an existing release tag for publishing
+        if: ${{ !inputs.verify_only && inputs.release_tag == '' }}
+        shell: pwsh
+        run: throw 'Publishing requires a release tag. Use verify_only to test a branch.'
+
+      - name: Check out the selected commit or release source
         uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ inputs.release_tag }}
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
           persist-credentials: false
 
       - name: Set up Go
@@ -57,7 +63,11 @@ jobs:
           }
           $config = Get-Content mygo.json -Raw | ConvertFrom-Json
           $version = [string]$config.version
-          if (-not $version -or "v$version" -cne $env:RELEASE_TAG) {
+          if (-not $version) { throw 'mygo.json version is missing' }
+          if (-not $env:RELEASE_TAG -and $env:VERIFY_ONLY -ne 'true') {
+            throw 'Publishing requires a release tag'
+          }
+          if ($env:RELEASE_TAG -and "v$version" -cne $env:RELEASE_TAG) {
             throw "Release tag $env:RELEASE_TAG does not match mygo.json version $version"
           }
           if ((Get-Content version.go -Raw) -cnotmatch ('(?m)^const appVersion = "' + [regex]::Escape($version) + '"\s*$')) {
@@ -130,20 +140,29 @@ jobs:
           if ($null -eq $installedApp -or -not (Test-Path $uninstaller)) {
             throw 'Silent install did not create the app executable and Uninstall.exe'
           }
+          $builtHash = (Get-FileHash -LiteralPath $appExe.FullName -Algorithm SHA256).Hash
+          if ((Get-FileHash -LiteralPath $installedApp.FullName -Algorithm SHA256).Hash -ne $builtHash) {
+            throw 'Installed application differs from the tested executable'
+          }
           $uninstall = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
           if ($uninstall.ExitCode -ne 0 -or (Test-Path $installedApp.FullName)) {
             throw 'Silent NSIS uninstall did not remove the application'
           }
           Write-Host 'NSIS silent per-user install and uninstall: passed.'
+          if ($env:VERIFY_ONLY -eq 'true') {
+            "Windows x64 checks and NSIS smoke test passed. No release upload." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
 
       - name: Merge checksums and upload to the existing Release
-        if: ${{ success() && !inputs.verify_only }}
+        if: ${{ success() && !inputs.verify_only && inputs.release_tag != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          if ($env:VERIFY_ONLY -ne 'false' -or -not $env:RELEASE_TAG) { throw 'Release upload is disabled' }
           $version = [string](Get-Content mygo.json -Raw | ConvertFrom-Json).version
+          if ("v$version" -cne $env:RELEASE_TAG) { throw 'Release tag changed after validation' }
           $stage = Join-Path $PWD 'build\release\windows-amd64'
           $installer = Join-Path $stage "netscope-setup-$version-amd64.exe"
           $assetDir = Join-Path $env:RUNNER_TEMP 'netscope-release-assets'
@@ -153,9 +172,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not download the existing Release checksum file' }
           $sums = Join-Path $assetDir 'SHA256SUMS.txt'
           $leaf = [IO.Path]::GetFileName($installer)
-          $existing = @(Get-Content $sums | Where-Object { $_ -notmatch ('\s+' + [regex]::Escape($leaf) + '$') })
+          $existing = @(Get-Content $sums | Where-Object { $_ -notmatch ('\s+\*?' + [regex]::Escape($leaf) + '\s*$') })
           $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
-          Set-Content -Path $sums -Value @($existing + "$hash  $leaf") -Encoding ascii
+          Set-Content -Path $sums -Value @($existing + "$hash  $leaf") -Encoding utf8NoBOM
 
           gh release upload $env:RELEASE_TAG $installer $sums --repo $env:GITHUB_REPOSITORY --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Uploading the Windows installer or merged checksums failed' }
