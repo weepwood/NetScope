@@ -22,6 +22,8 @@ type historyState struct {
 	httpCode                              string
 	appliedHTTP                           journal.HTTPRange
 	filterKind, filterState, filterPeriod int
+	dates                                 historyDateRange
+	datePicker                            historyDatePicker
 	filterTask                            int64
 	filterTaskName                        string
 	eventsOnly                            bool
@@ -66,7 +68,9 @@ func (h *historyState) filter() journal.Filter {
 	f := journal.Filter{Search: h.appliedSearch, HTTP: h.appliedHTTP, Kind: kinds[h.filterKind], State: states[h.filterState], TaskID: h.filterTask,
 		AnomaliesOnly: h.eventsOnly, BeforeID: h.before, ThroughID: h.through}
 	if h.through != 0 {
-		f.Since = h.history.Filter.Since
+		f.Since, f.Until = h.history.Filter.Since, h.history.Filter.Until
+	} else if h.filterPeriod == customPeriod {
+		f.Since, f.Until = h.dates.since, h.dates.until
 	} else if h.filterPeriod > 0 {
 		days := []int{0, 1, 7, 30}[h.filterPeriod]
 		f.Since = time.Now().Add(-time.Duration(days) * 24 * time.Hour)

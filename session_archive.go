@@ -31,6 +31,18 @@ func (ar *sessionArchive) discard() {
 	*ar = sessionArchive{search: ar.search, page: ar.page, loading: ar.loading}
 }
 
+func (a *workspace) openSavedSessions() {
+	if a.sessions.busy || a.closing {
+		return
+	}
+	a.navigate(sessionPage)
+	s := &a.sessions
+	s.tab = 1
+	s.revoke()
+	s.archive.discard()
+	s.resetReport()
+}
+
 func (a *workspace) expireArchivedSessions(ids []string) {
 	if len(ids) == 0 {
 		return

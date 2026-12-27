@@ -850,13 +850,7 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 		}
 		a.libraryMessages(c)
 		if len(l.history.Records) == 0 {
-			label := "No matching observations"
-			if l.refreshPending {
-				label = "Loading history…"
-			} else if l.dirty {
-				label = "History unavailable. Refresh to retry."
-			}
-			ui.Text(c, a.tr(label)).TextColor(t.TextMuted)
+			a.historyEmpty(c)
 		}
 		for _, r := range l.history.Records {
 			ui.Column(c.Key(fmt.Sprintf("record-%d", r.ID))).Padding(10).Gap(5).Radius(8).Background(t.Surface).Border(1, t.Border).Children(func() {
@@ -918,6 +912,8 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 	})
 	if l.exportOpen {
 		a.exportDialog(c)
+	} else if l.datePicker.open {
+		a.historyDateDialog(c)
 	} else if l.retentionOpen {
 		a.retentionDialog(c)
 	} else if l.removal.open {

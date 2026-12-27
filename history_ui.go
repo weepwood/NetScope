@@ -4,13 +4,53 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"netscope/internal/journal"
 )
 
-var periods = []string{"All time", "Last 24 hours", "Last 7 days", "Last 30 days"}
+var periods = []string{"All time", "Last 24 hours", "Last 7 days", "Last 30 days", "Custom dates…"}
+
+func (a *workspace) historyEmpty(c *ui.Context) {
+	l, t := &a.library, c.Theme()
+	switch {
+	case l.refreshPending || l.reloading:
+		ui.Text(c, a.tr("Loading history…")).TextColor(t.TextMuted)
+		return
+	case l.dirty:
+		ui.Text(c, a.tr("History unavailable. Refresh to retry.")).TextColor(t.Warning)
+		return
+	}
+	ui.Column(c.Key("empty-history")).Padding(16).Gap(9).Radius(cardRadius).Border(1, t.Border).Background(t.Surface).Children(func() {
+		switch {
+		case l.history.Total > 0 || l.hasFilters():
+			ui.Text(c, a.tr("No matching observations")).FontSize(15).Bold()
+			ui.Text(c, a.tr("Try a different date, target or status, or reset the filters.")).FontSize(12).TextColor(t.TextMuted)
+		case l.historyDisabled:
+			ui.Text(c, a.tr("History off")).FontSize(15).Bold()
+			ui.Text(c, a.tr("New observations are not being saved. Existing records are still available.")).FontSize(12).TextColor(t.TextMuted)
+			ui.Row(c).Children(func() {
+				if ui.Button(c, a.tr("Open settings")).Clicked() {
+					a.navigate(14)
+					a.settings.scroll.Y = 0
+				}
+			})
+		default:
+			ui.Text(c, a.tr("No saved observations")).FontSize(15).Bold()
+			ui.Text(c, a.tr("Run a diagnostic to save your first summary here. Session reports have their own archive.")).FontSize(12).TextColor(t.TextMuted)
+			ui.Row(c).Gap(8).Children(func() {
+				if ui.Button(c, a.tr("Open diagnostics")).Clicked() {
+					a.openActivity(0, false)
+				}
+				if ui.Button(c, a.tr("Saved sessions")).Disabled(a.sessions.busy).Clicked() {
+					a.openSavedSessions()
+				}
+			})
+		}
+	})
+}
 
 func (a *workspace) observationStatus(c *ui.Context, r journal.Record) {
 	// A valid HTTP response is transport evidence. Surface its status even
@@ -128,8 +168,14 @@ func (a *workspace) historyControls(c *ui.Context) {
 			if a.historySelect(c, "history-state", "Record state", append([]string{"All states"}, states[1:]...), &l.filterState, 122) {
 				changed = true
 			}
-			if a.historySelect(c, "history-period", "Time range", periods, &l.filterPeriod, 130) {
-				changed = true
+			period := l.filterPeriod
+			if a.historySelect(c, "history-period", "Time range", periods, &period, 130) {
+				if period == customPeriod {
+					l.openDates(time.Now())
+				} else {
+					l.filterPeriod, l.dates = period, historyDateRange{}
+					changed = true
+				}
 			}
 			if ui.Checkbox(c.Key("history-events"), &l.eventsOnly, a.tr("Anomalies only")).Disabled(a.storageBusy()).Changed() {
 				changed = true
@@ -138,6 +184,14 @@ func (a *workspace) historyControls(c *ui.Context) {
 				l.applyFilters()
 			}
 		})
+		if l.filterPeriod == customPeriod {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, a.tr("Local dates")+" · "+l.dates.label()).FontSize(12).Bold().Grow(1)
+				if ui.Button(c, a.tr("Edit dates…")).Disabled(a.storageBusy()).Clicked() {
+					l.openDates(time.Now())
+				}
+			})
+		}
 		p := l.history
 		if p.Matched > 0 {
 			a.historySummary(c, p)
@@ -263,6 +317,9 @@ func (a *workspace) exportDialog(c *ui.Context) {
 			ui.Column(c).Padding(12).Radius(cardRadius).Gap(6).Background(t.Background).Border(1, t.Border).Children(func() {
 				ui.Textf(c, a.tr("Selected %d / %d"), f.Limit, l.history.Matched).FontSize(14).Bold()
 				filters := []string{a.tr(periods[l.filterPeriod])}
+				if !f.Until.IsZero() {
+					filters[0] = a.tr("Local dates") + " · " + (historyDateRange{since: f.Since, until: f.Until}).label()
+				}
 				if f.TaskID > 0 {
 					filters = append(filters, l.filterTaskName)
 				}
