@@ -38,7 +38,32 @@ def build(folder, arch, bundle):
     return exe
 
 
-def run_window(folder, home, exe):
+def measure_idle(app):
+    # Elapsed processor time measures this child, independent of other jobs on
+    # the host. Include at least one idle timer wakeup, excluding window setup.
+    def sample():
+        require(app.poll() is None, "test process exited during idle period")
+        fields = subprocess.check_output(
+            ["/bin/ps", "-p", str(app.pid), "-o", "time=", "-o", "rss="],
+            text=True, timeout=5,
+        ).split()
+        cpu = 0.0
+        for part in fields[0].split(":"):
+            cpu = cpu * 60 + float(part)
+        return cpu, int(fields[1]) / 1024
+
+    time.sleep(3)
+    start = time.monotonic()
+    cpu0, rss0 = sample()
+    time.sleep(32)
+    cpu1, rss1 = sample()
+    elapsed = time.monotonic() - start
+    print(f"Idle sample: {elapsed:.2f} s, CPU {cpu1-cpu0:.3f} s "
+          f"({100*(cpu1-cpu0)/elapsed:.2f}% of one core), RSS {rss0:.1f} to {rss1:.1f} MiB",
+          flush=True)
+
+
+def run_window(folder, home, exe, profile=False):
     tmp = home / "tmp"
     tmp.mkdir(parents=True, exist_ok=True, mode=0o700)
     env = dict(HOME=str(home), CFFIXED_USER_HOME=str(home), TMPDIR=str(tmp) + "/",
@@ -65,6 +90,8 @@ def run_window(folder, home, exe):
             else:
                 raise RuntimeError("no visible test window of at least 800x560 in this desktop session")
             require((home / DATABASE).is_file(), "application did not use the isolated data directory")
+            if profile:
+                measure_idle(app)
             duplicate = subprocess.run([exe], cwd=home, env=env, capture_output=True, text=True, timeout=8)
             require("locked or unavailable" in duplicate.stderr, "second instance was not refused")
             require(window("quit").returncode == 0, "AppKit quit request was rejected")
@@ -98,10 +125,10 @@ def verify_database(db, expected):
                     f"unexpected entries in {table}")
 
 
-def exercise(folder, exe):
+def exercise(folder, exe, profile):
     home = folder / "first launch"
     db = home / DATABASE
-    run_window(folder, home, exe)
+    run_window(folder, home, exe, profile)
     verify_database(db, [])
     # Seed only the new temporary database after the process releases its lock.
     now = time.time_ns() // 1_000_000
@@ -135,6 +162,8 @@ def exercise(folder, exe):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--measure-idle", action="store_true",
+                        help="sample idle process CPU time and resident memory for 32 seconds")
     target = parser.add_mutually_exclusive_group()
     target.add_argument("--app", type=Path, help="test this packaged NetScope.app directly")
     target.add_argument("--arch", choices=("arm64", "amd64"),
@@ -145,4 +174,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="netscope-smoke-") as tmp:
         directory = Path(tmp).resolve()
         executable = build(directory, args.arch, args.app)
-        exercise(directory, executable)
+        exercise(directory, executable, args.measure_idle)

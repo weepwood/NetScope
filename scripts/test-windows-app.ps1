@@ -42,6 +42,19 @@ try {
             if (!(Test-Path -LiteralPath $database -PathType Leaf) -or (Get-Item -LiteralPath $database).Length -eq 0) {
                 throw 'The isolated SQLite database was not created'
             }
+            if ($attempt -eq 1 -and $env:NETSCOPE_MEASURE_IDLE -eq 'true') {
+                Start-Sleep -Seconds 3
+                $app.Refresh()
+                $cpu = $app.TotalProcessorTime.TotalSeconds
+                $rss = $app.WorkingSet64 / 1MB
+                $watch = [Diagnostics.Stopwatch]::StartNew()
+                Start-Sleep -Seconds 32
+                $app.Refresh()
+                if ($app.HasExited) { throw 'The installed app exited during the idle period' }
+                $elapsed = $watch.Elapsed.TotalSeconds
+                $cpu = $app.TotalProcessorTime.TotalSeconds - $cpu
+                Write-Host ('Idle sample: {0:N2} s, CPU {1:N3} s ({2:N2}% of one core), working set {3:N1} to {4:N1} MiB' -f $elapsed, $cpu, ($cpu*100/$elapsed), $rss, ($app.WorkingSet64/1MB))
+            }
             $duplicate = [Diagnostics.Process]::Start($info)
             if (!$duplicate.WaitForExit(8000) -or $duplicate.ExitCode -ne 0 -or $app.HasExited) {
                 throw 'A second instance was not refused cleanly'

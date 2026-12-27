@@ -26,6 +26,7 @@ jobs:
     env:
       RELEASE_TAG: ${{ inputs.release_tag }}
       VERIFY_ONLY: ${{ inputs.verify_only }}
+      NETSCOPE_MEASURE_IDLE: ${{ inputs.stage_assets }}
     steps:
       - name: Require an existing release tag for publishing
         if: ${{ !inputs.verify_only && inputs.release_tag == '' }}
@@ -172,6 +173,14 @@ jobs:
           path: ${{ runner.temp }}/screens/p14-*.png
           if-no-files-found: ignore
           retention-days: 1
+
+      - name: Exercise full data capacity and all six export variants
+        if: inputs.stage_assets
+        shell: pwsh
+        run: >-
+          $env:PATH = "C:\msys64\mingw64\bin;$env:PATH";
+          $env:CGO_ENABLED = '1';
+          go test -count=1 -tags endurance -run '^TestStorageEndurance$' -timeout 12m -v . -args -journal-duration=6m
 
       - name: Preserve tested installer for cross-platform packaging
         if: inputs.stage_assets

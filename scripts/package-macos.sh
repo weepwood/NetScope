@@ -62,7 +62,11 @@ for target in arm64 universal; do
     mounted="$mountpoint"
     [[ $(readlink "$mounted/Applications") == "/Applications" ]]
     verify_bundle "$mounted/NetScope.app" "$target"
-    python3 scripts/test-macos-app.py --app "$mounted/NetScope.app"
+    if [[ "$target" == universal ]]; then
+        python3 scripts/test-macos-app.py --app "$mounted/NetScope.app" --measure-idle
+    else
+        python3 scripts/test-macos-app.py --app "$mounted/NetScope.app"
+    fi
     hdiutil detach "$mounted"
     mounted=
 done
