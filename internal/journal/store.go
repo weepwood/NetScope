@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	_ "github.com/mattn/go-sqlite3"
 )
 
 const MaxRecords = 10000
@@ -258,10 +256,6 @@ func (s *Store) Tasks(ctx context.Context) ([]Task, error) {
 		out = append(out, t)
 	}
 	return out, rows.Err()
-}
-func (s *Store) DeleteTask(ctx context.Context, id int64) error {
-	_, e := s.db.ExecContext(ctx, "DELETE FROM tasks WHERE id=?", id)
-	return e
 }
 func (s *Store) Clear(ctx context.Context) error {
 	_, e := s.db.ExecContext(ctx, "DELETE FROM records")

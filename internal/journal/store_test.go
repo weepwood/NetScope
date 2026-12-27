@@ -87,7 +87,7 @@ func TestPersistenceAndPermissions(t *testing.T) {
 		t.Fatal(rows, e)
 	}
 	requireLocalFile(t, filepath.Join(dir, "history.sqlite3"))
-	if e = s.DeleteTask(ctx, id); e != nil {
+	if e = s.DeleteTask(ctx, tasks[0]); e != nil {
 		t.Fatal(e)
 	}
 	rows, e = s.Series(ctx, id, 120)

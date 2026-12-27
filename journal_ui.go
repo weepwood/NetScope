@@ -27,7 +27,8 @@ type libraryState struct {
 	retentionPending, clearPending bool
 	refreshGeneration              uint64
 	taskPending                    bool
-	deletingTasks                  map[int64]bool
+	monitorScroll                  ui.ScrollState
+	monitorJump, monitorQuery      string
 	scheduler                      monitor.Scheduler
 	tasks                          []journal.Task
 	selectedTask                   int64
@@ -36,18 +37,17 @@ type libraryState struct {
 	trendRange, trendIndex         int
 	trendWindow                    chartWindow
 	historyState
-	retentionChoice, days        int
-	name, target, interval, slow string
-	kind                         int
-	confirmClear                 bool
-	confirmRetention             int
-	confirmDelete                int64
-	notice, problem              string
-	dirty                        bool
-	historyDisabled              bool
-	expiredSessionIDs            []string
-	nextPrune                    time.Time
-	nextRefresh                  time.Time
+	retentionChoice, days          int
+	name, target, interval, slow   string
+	kind                           int
+	confirmClear                   bool
+	confirmRetention               int
+	notice, problem, monitorNotice string
+	dirty                          bool
+	historyDisabled                bool
+	expiredSessionIDs              []string
+	nextPrune                      time.Time
+	nextRefresh                    time.Time
 }
 
 func dbContext() (context.Context, context.CancelFunc) {
@@ -214,7 +214,7 @@ func (l *libraryState) save(records []journal.Record) error {
 		if e != nil {
 			if monitorWrite {
 				l.scheduler.PauseAll()
-				l.notice = "Monitors paused because an observation could not be saved"
+				l.monitorNotice = "Monitors paused because an observation could not be saved"
 			}
 			l.fail(e)
 			return
@@ -283,17 +283,17 @@ func (l *libraryState) addTask() {
 	}
 	interval, e := strconv.Atoi(strings.TrimSpace(l.interval))
 	if e != nil {
-		l.notice = "Invalid interval"
+		l.monitorNotice = "Invalid interval"
 		return
 	}
 	slow, e := strconv.Atoi(strings.TrimSpace(l.slow))
 	if e != nil {
-		l.notice = "Invalid slow threshold"
+		l.monitorNotice = "Invalid slow threshold"
 		return
 	}
 	t, e := monitor.Validate(journal.Task{Name: l.name, Kind: []string{"TCP", "HTTP"}[l.kind], Target: l.target, IntervalSec: interval, SlowMS: slow})
 	if e != nil {
-		l.notice = e.Error()
+		l.monitorNotice = e.Error()
 		return
 	}
 	l.taskPending = true
@@ -317,7 +317,9 @@ func (l *libraryState) addTask() {
 		l.trendWindow.reset()
 		l.name = ""
 		l.target = ""
-		l.notice = "Monitor added (paused)"
+		l.monitorQuery = ""
+		l.monitorJump = fmt.Sprintf("task-%d", id)
+		l.monitorNotice = "Monitor added (paused)"
 		l.dirty = true
 	}
 	if e := l.db.submitOrError(job); e != nil {
@@ -325,50 +327,6 @@ func (l *libraryState) addTask() {
 		l.fail(e)
 	}
 }
-func (l *libraryState) deleteTask(id int64) {
-	if l.scheduler.Active() == id || l.store == nil {
-		return
-	}
-	if l.deletingTasks == nil {
-		l.deletingTasks = map[int64]bool{}
-	}
-	if l.deletingTasks[id] {
-		return
-	}
-	l.deletingTasks[id] = true
-	job := journalJob{kind: "delete monitor", write: true, run: func(ctx context.Context, s *journal.Store) (any, error) { return nil, s.DeleteTask(ctx, id) }}
-	job.apply = func(_ any, e error) {
-		delete(l.deletingTasks, id)
-		if e != nil {
-			l.fail(e)
-			return
-		}
-		l.scheduler.Pause(id)
-		for i, t := range l.tasks {
-			if t.ID == id {
-				l.tasks = append(l.tasks[:i], l.tasks[i+1:]...)
-				break
-			}
-		}
-		if l.selectedTask == id {
-			l.selectedTask = 0
-			l.series = nil
-			l.trendIndex = 0
-			l.trendWindow.reset()
-			if len(l.tasks) > 0 {
-				l.selectedTask = l.tasks[0].ID
-			}
-		}
-		l.confirmDelete = 0
-		l.notice = "Monitor removed; existing observations retained"
-		l.dirty = true
-	}
-	if e := l.db.submitOrError(job); e != nil {
-		delete(l.deletingTasks, id)
-		l.fail(e)
-	}
-}
-
 func (l *libraryState) recordDiagnostic(r diagnostic.Report) {
 	state := "OK"
 	notes := []string{}
@@ -512,7 +470,14 @@ func (l *libraryState) recordProtocol(page int, r protocol.Report) {
 func (a *workspace) monitorView(c *ui.Context) {
 	l := &a.library
 	t := c.Theme()
-	ui.Scroll(c.Key("monitor-scroll")).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
+	scroll := ui.Scroll(c.Key("monitor-scroll")).TrackScroll(&l.monitorScroll)
+	show := func(item ui.Element, key string) {
+		if l.monitorJump == key {
+			item.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollStart})
+			l.monitorJump = ""
+		}
+	}
+	scroll.Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
 		if l.store == nil {
 			ui.Text(c, a.tr("Monitoring unavailable: local database not open.")).Bold()
 			ui.Text(c, l.problem).TextColor(t.TextMuted)
@@ -532,6 +497,9 @@ func (a *workspace) monitorView(c *ui.Context) {
 		ui.Row(c).Gap(8).Children(func() {
 			ui.Text(c, a.tr("Monitors")).FontSize(17).Bold()
 			ui.Spacer(c)
+			if len(l.tasks) > 0 && ui.Button(c, a.tr("New monitor…")).Disabled(l.taskPending || len(l.tasks) >= journal.MaxTasks || a.storageBusy()).Clicked() {
+				l.monitorJump = "add"
+			}
 			if ui.Button(c, a.tr("Pause all")).Disabled(l.scheduler.EnabledCount() == 0 && !a.monitorBusy()).Clicked() {
 				l.scheduler.PauseAll()
 			}
@@ -540,12 +508,29 @@ func (a *workspace) monitorView(c *ui.Context) {
 		if l.historyDisabled {
 			ui.Text(c, a.tr("Monitoring is disabled while history saving is off.")).FontSize(12).TextColor(t.Warning)
 		}
+		if len(l.tasks) > 3 || l.monitorQuery != "" {
+			ui.SearchField(c.Key("monitor-search"), &l.monitorQuery).Label(a.tr("Search monitors")).Placeholder(a.tr("Search by monitor name or target")).MaxLength(256)
+		}
+		if len(l.tasks) == journal.MaxTasks {
+			ui.Text(c, a.tr("Monitor limit reached")).FontSize(12).TextColor(t.Warning)
+		}
+		q := strings.ToLower(strings.TrimSpace(l.monitorQuery))
+		shown := 0
+		selectedShown := false
 		for _, task := range l.tasks {
-			ui.Column(c.Key(fmt.Sprintf("task-%d", task.ID))).Padding(12).Gap(7).Background(t.Surface).Border(1, t.Border).Radius(cardRadius).Children(func() {
+			if q != "" && !strings.Contains(strings.ToLower(task.Name+" "+task.Kind+" "+task.Target), q) {
+				continue
+			}
+			shown++
+			selectedShown = selectedShown || l.selectedTask == task.ID
+			key := fmt.Sprintf("task-%d", task.ID)
+			card := ui.Column(c.Key(key)).Padding(12).Gap(7).Background(t.Surface).Border(1, t.Border).Radius(cardRadius)
+			show(card, key)
+			card.Children(func() {
 				ui.Row(c).Gap(8).Children(func() {
 					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-						ui.Text(c, task.Name).Bold().SingleLine()
-						ui.Text(c, task.Kind+" · "+task.Target).FontSize(11).SingleLine().TextColor(t.TextMuted)
+						ui.Text(c, task.Name).Bold().SingleLine().Tooltip(task.Name)
+						ui.Text(c, task.Kind+" · "+task.Target).FontSize(11).SingleLine().TextColor(t.TextMuted).Tooltip(task.Target)
 					})
 					status := "Paused"
 					if l.scheduler.Enabled(task.ID) {
@@ -553,13 +538,16 @@ func (a *workspace) monitorView(c *ui.Context) {
 					}
 					if l.scheduler.Active() == task.ID {
 						status = "Running"
+						if !l.scheduler.Enabled(task.ID) {
+							status = "Canceling…"
+						}
 					}
 					ui.Text(c, a.tr(status)).FontSize(11).Bold().TextColor(statusColor(t, status))
 					if l.scheduler.Enabled(task.ID) {
 						if ui.Button(c, a.tr("Pause")).Clicked() {
 							l.scheduler.Pause(task.ID)
 						}
-					} else if ui.Button(c, a.tr("Resume")).Disabled(l.scheduler.Active() == task.ID || l.historyDisabled || l.deletingTasks[task.ID] || a.settings.saving || a.storageBusy() || l.reloading).Clicked() {
+					} else if ui.Button(c, a.tr("Resume")).Disabled(l.scheduler.Active() == task.ID || l.historyDisabled || l.taskPending || a.settings.saving || a.storageBusy() || l.reloading).Clicked() {
 						l.scheduler.Resume(task, time.Now())
 					}
 				})
@@ -581,39 +569,46 @@ func (a *workspace) monitorView(c *ui.Context) {
 						ui.Textf(c, a.tr("Next %s"), due.Format("15:04:05")).FontSize(11).TextColor(t.TextMuted)
 					}
 					ui.Spacer(c)
-					if ui.Button(c, a.tr("View history")).Disabled(a.storageBusy() || l.deletingTasks[task.ID]).Clicked() {
+					if ui.Button(c, a.tr("View history")).Disabled(a.storageBusy() || l.taskPending).Clicked() {
 						a.showMonitorHistory(task)
 					}
 					if ui.Button(c, a.tr("Trend")).Disabled(a.storageBusy()).Clicked() {
 						l.series = nil
 						l.selectedTask = task.ID
+						selectedShown = true
+						l.monitorJump = "trend"
 						l.trendIndex = 0
 						l.trendWindow.reset()
 						l.dirty = true
 						l.refresh()
 					}
-					label := "Remove"
-					if l.confirmDelete == task.ID {
-						label = "Confirm remove"
+					disabled := !a.canEditTask(task)
+					if ui.Button(c, a.tr("Edit")).Disabled(disabled).Tooltip(a.tr("Pause this monitor before editing or removing it.")).Clicked() {
+						a.editTask(task, false)
 					}
-					if ui.Button(c, a.tr(label)).Disabled(l.scheduler.Active() == task.ID || l.deletingTasks[task.ID] || a.storageBusy()).Clicked() {
-						if l.confirmDelete == task.ID {
-							l.deleteTask(task.ID)
-						} else {
-							l.confirmDelete = task.ID
-						}
+					if ui.Button(c, a.tr("Remove")).Disabled(disabled).Tooltip(a.tr("Pause this monitor before editing or removing it.")).Clicked() {
+						a.editTask(task, true)
 					}
 				})
 			})
 		}
 		if len(l.tasks) == 0 {
 			ui.Text(c, a.tr("No monitors. Add an authorized target below.")).FontSize(12).TextColor(t.TextMuted)
+		} else if shown == 0 {
+			ui.Text(c, a.tr("No matching monitors")).FontSize(12).TextColor(t.TextMuted)
 		}
-		if l.selectedTask > 0 {
+		if l.selectedTask > 0 && selectedShown {
 			a.monitorTrend(c)
 		}
-		ui.Column(c).Padding(14).Gap(9).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Children(func() {
-			ui.Text(c, a.tr("Add monitor")).FontSize(16).Bold()
+		add := ui.Column(c.Key("monitor-form")).Padding(14).Gap(9).Radius(cardRadius).Background(t.Surface).Border(1, t.Border)
+		show(add, "add")
+		add.Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, a.tr("Add monitor")).FontSize(16).Bold().Grow(1)
+				if len(l.tasks) > 0 && ui.Button(c.Key("form-return"), a.tr("Back to top")).Clicked() {
+					l.monitorScroll.Y = 0
+				}
+			})
 			locked := l.taskPending || a.storageBusy() || l.reloading
 			ui.TextInput(c.Key("monitor-name"), &l.name).Label(a.tr("Monitor name")).Placeholder(a.tr("Name")).MaxLength(80).Disabled(locked)
 			ui.Row(c).Gap(8).Children(func() {
@@ -663,10 +658,18 @@ func (a *workspace) monitorTrend(c *ui.Context) {
 		series = series[len(series)-limit:]
 	}
 	l.trendIndex = selectedIndex(l.trendIndex, len(series))
-	ui.Column(c).Padding(12).Gap(8).Radius(9).Border(1, t.Border).Children(func() {
+	panel := ui.Column(c.Key("trend-panel")).Padding(12).Gap(8).Radius(9).Border(1, t.Border)
+	if l.monitorJump == "trend" {
+		panel.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollStart})
+		l.monitorJump = ""
+	}
+	panel.Children(func() {
 		ui.Row(c).Gap(8).Wrap().Children(func() {
 			ui.Text(c, a.tr(title)).FontSize(16).Bold()
 			ui.Spacer(c)
+			if len(l.tasks) > 1 && ui.Button(c.Key("trend-return"), a.tr("Back to monitors")).Clicked() {
+				l.monitorScroll.Y = 0
+			}
 			if ui.Segmented(c.Key("trend-range"), &l.trendRange, "120", "60", "20").Label(a.tr("Observation window")).Changed() {
 				l.trendIndex = 0
 				l.trendWindow.reset()
@@ -803,8 +806,12 @@ func (a *workspace) monitorTrend(c *ui.Context) {
 func (a *workspace) libraryMessages(c *ui.Context) {
 	t := c.Theme()
 	l := &a.library
-	if l.notice != "" {
-		ui.Text(c, a.tr(l.notice)).FontSize(12).TextColor(t.TextMuted)
+	notice := l.notice
+	if a.page == 10 {
+		notice = l.monitorNotice
+	}
+	if notice != "" {
+		ui.Text(c, a.tr(notice)).FontSize(12).TextColor(t.TextMuted)
 	}
 	if l.problem != "" {
 		ui.Text(c, a.tr("Local storage")+" · "+l.problem).FontSize(12).Bold().TextColor(t.Danger)

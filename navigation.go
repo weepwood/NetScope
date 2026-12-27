@@ -61,13 +61,12 @@ func (a *workspace) changePage(page int) {
 	a.library.removal = observationPicker{}
 	a.library.retentionOpen = false
 	a.library.resetRetention()
-	a.library.confirmDelete = 0
+	a.editor = nil
 	a.network.revokeTransfer()
 	a.tools.revokeEcho()
 	if a.page >= 5 && a.page <= 9 {
 		a.advanced.forms[a.page-5].clearSignIn()
 	}
-	a.analysis.remove = 0
 	a.sessions.revoke()
 	if page == sessionPage || a.page == sessionPage {
 		a.sessions.tab = 0
@@ -82,7 +81,7 @@ func (a *workspace) changePage(page int) {
 }
 
 func (a *workspace) dialogOpen() bool {
-	return a.commands.open || a.shortcutsOpen || a.settings.confirm || a.settings.showCheck ||
+	return a.commands.open || a.shortcutsOpen || a.editor != nil || a.settings.confirm || a.settings.showCheck ||
 		a.settings.picker.open || a.sessions.archive.confirm || a.library.exportOpen || a.library.retentionOpen || a.library.removal.open
 }
 

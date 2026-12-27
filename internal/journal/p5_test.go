@@ -107,7 +107,7 @@ func TestBackupRestoreAndTaskSequence(t *testing.T) {
 		t.Fatal(e)
 	}
 	requireLocalFile(t, path)
-	if e = s.DeleteTask(ctx, id); e != nil {
+	if e = s.DeleteTask(ctx, Task{ID: id, Name: "fixture", Kind: "TCP", Target: "localhost:443", IntervalSec: 30, SlowMS: 1000}); e != nil {
 		t.Fatal(e)
 	}
 	// Snapshot retains orphaned observations and their task identity.

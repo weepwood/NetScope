@@ -35,6 +35,7 @@ type workspace struct {
 	commands        commandState
 	trail           pageTrail
 	shortcutsOpen   bool
+	editor          *definitionEditor
 	analysis        analysisState
 	sessions        sessionState
 }
@@ -162,6 +163,7 @@ func (a *workspace) view(c *ui.Context) {
 	})
 	a.commandView(c)
 	a.shortcutGuide(c)
+	a.definitionDialog(c)
 }
 func (a *workspace) diagnostics(c *ui.Context) {
 	t := c.Theme()

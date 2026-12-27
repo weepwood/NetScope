@@ -36,7 +36,7 @@ func TestPresetValidationAndLimit(t *testing.T) {
 	if _, e = s.AddPreset(ctx, TargetPreset{Name: "overflow", Origin: "http://localhost:9999"}); e == nil {
 		t.Fatal("over limit")
 	}
-	if e = s.DeletePreset(ctx, id); e != nil {
+	if e = s.DeletePreset(ctx, p[0]); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = s.AddPreset(ctx, TargetPreset{Name: "IPv6", Origin: "https://[::1]:8443"}); e != nil {
@@ -94,7 +94,7 @@ func TestPresetBackupV2AndLegacyV1(t *testing.T) {
 	if e != nil || b.Schema != 4 || len(b.Presets) != 1 {
 		t.Fatal(b, e)
 	}
-	if e = s.DeletePreset(ctx, id); e != nil {
+	if e = s.DeletePreset(ctx, b.Presets[0]); e != nil {
 		t.Fatal(e)
 	}
 	_, e = s.AddPreset(ctx, TargetPreset{Name: "second", Origin: "http://localhost:8000"})

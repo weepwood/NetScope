@@ -63,11 +63,11 @@ func TestRestoreConfirmationBoundToSelection(t *testing.T) {
 	a.settings.confirm = true
 	a.settings.confirmName = "fixture"
 	a.library.confirmClear = true
-	a.library.confirmDelete = 2
+	a.editor = &definitionEditor{open: true, remove: true, task: journal.Task{ID: 2}}
 	a.library.confirmRetention = 7
 	a.network.authorized = true
 	a.navigate(1)
-	if a.settings.confirm || a.library.confirmClear || a.library.confirmDelete != 0 || a.library.confirmRetention != 0 || a.network.authorized {
+	if a.settings.confirm || a.library.confirmClear || a.editor != nil || a.library.confirmRetention != 0 || a.network.authorized {
 		t.Fatal("navigation kept stale consent")
 	}
 }

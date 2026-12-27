@@ -17,19 +17,19 @@ import (
 const analysisPage = 15
 
 type analysisState struct {
-	refreshed                             time.Time
-	loaded, loading, saving               bool
-	deleting                              map[int64]bool
-	presets                               []journal.TargetPreset
-	records                               []journal.Record
-	recent                                []string
-	name, origin, host, kind, notice      string
-	family, deadline, tab                 int
-	selected, baseline, candidate, remove int64
-	offset, visible, matched              int
-	index                                 *evidenceIndex
-	anchor, reveal                        int64
-	scroll                                ui.ScrollState
+	refreshed                        time.Time
+	loaded, loading, saving          bool
+	presetNotice, presetQuery        string
+	presets                          []journal.TargetPreset
+	records                          []journal.Record
+	recent                           []string
+	name, origin, host, kind, notice string
+	family, deadline, tab            int
+	selected, baseline, candidate    int64
+	offset, visible, matched         int
+	index                            *evidenceIndex
+	anchor, reveal                   int64
+	scroll                           ui.ScrollState
 }
 
 func recordHost(kind, raw string) string {
@@ -104,17 +104,17 @@ func (a *workspace) savePreset() {
 	job.apply = func(_ any, e error) {
 		s.saving = false
 		if e != nil {
-			s.notice = e.Error()
+			s.presetNotice = e.Error()
 			return
 		}
-		s.name = ""
+		s.name, s.origin, s.presetQuery = "", "", ""
 		s.loaded = false
-		s.notice = "Target saved"
+		s.presetNotice = "Target saved"
 		a.refreshAnalysis()
 	}
 	if e := a.library.db.submitOrError(job); e != nil {
 		s.saving = false
-		s.notice = e.Error()
+		s.presetNotice = e.Error()
 	}
 }
 
@@ -202,7 +202,19 @@ func (a *workspace) targetsView(c *ui.Context) {
 		})
 		ui.Text(c, a.tr("Family applies to diagnostics and probes; deadline applies to HTTP/TLS. HTTP/TLS presets reset proxy and request options. Applying never starts a request.")).FontSize(11).TextColor(t.TextMuted)
 	})
+	if s.presetNotice != "" {
+		ui.Text(c, a.tr(s.presetNotice)).FontSize(12).TextColor(t.TextMuted)
+	}
+	if len(s.presets) > 0 {
+		ui.SearchField(c.Key("preset-search"), &s.presetQuery).Label(a.tr("Search saved targets")).Placeholder(a.tr("Search by name or origin")).MaxLength(300)
+	}
+	query := strings.ToLower(strings.TrimSpace(s.presetQuery))
+	matches := 0
 	for _, p := range s.presets {
+		if query != "" && !strings.Contains(strings.ToLower(p.Name+" "+p.Origin), query) {
+			continue
+		}
+		matches++
 		ui.Column(c.Key(fmt.Sprintf("preset-%d", p.ID))).Padding(12).Gap(7).Background(t.Surface).Border(1, t.Border).Radius(cardRadius).Children(func() {
 			ui.Text(c, p.Name).Bold()
 			ui.Text(c, p.Origin).FontSize(12).TextColor(t.TextMuted)
@@ -214,41 +226,17 @@ func (a *workspace) targetsView(c *ui.Context) {
 					}
 				}
 				ui.Spacer(c)
-				label := "Remove"
-				if s.remove == p.ID {
-					label = "Confirm remove"
+				if ui.Button(c, a.tr("Edit")).Disabled(locked).Clicked() {
+					a.editPreset(p, false)
 				}
-				if ui.Button(c, a.tr(label)).Disabled(locked).Clicked() {
-					if s.remove != p.ID {
-						s.remove = p.ID
-					} else {
-						if s.deleting == nil {
-							s.deleting = map[int64]bool{}
-						}
-						if !s.deleting[p.ID] {
-							s.deleting[p.ID] = true
-							id := p.ID
-							job := journalJob{kind: "delete target preset", write: true, run: func(ctx context.Context, store *journal.Store) (any, error) { return nil, store.DeletePreset(ctx, id) }}
-							job.apply = func(_ any, e error) {
-								delete(s.deleting, id)
-								s.remove = 0
-								if e != nil {
-									s.notice = e.Error()
-									return
-								}
-								s.loaded = false
-								a.refreshAnalysis()
-							}
-							if e := a.library.db.submitOrError(job); e != nil {
-								delete(s.deleting, id)
-								s.remove = 0
-								s.notice = e.Error()
-							}
-						}
-					}
+				if ui.Button(c, a.tr("Remove")).Disabled(locked).Clicked() {
+					a.editPreset(p, true)
 				}
 			})
 		})
+	}
+	if matches == 0 && query != "" {
+		ui.Text(c, a.tr("No matching saved targets")).FontSize(12).TextColor(t.TextMuted)
 	}
 	ui.Text(c, a.tr("Recent origins")).FontSize(16).Bold()
 	ui.Text(c, a.tr("Derived from the latest 1000 saved observations, not a separate activity log.")).FontSize(11).TextColor(t.TextMuted)
@@ -261,6 +249,8 @@ func (a *workspace) targetsView(c *ui.Context) {
 			if ui.Button(c, a.tr("Use as preset")).Disabled(locked).Clicked() {
 				s.origin = v
 				s.name = ""
+				s.scroll.Y = 0
+				s.presetNotice = ""
 			}
 			if ui.Button(c, a.tr("Related evidence")).Clicked() {
 				a.openAnalysis("", v)

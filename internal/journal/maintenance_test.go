@@ -77,7 +77,7 @@ func TestLatestTasksKeepsIndependentMeasurements(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.DeleteTask(ctx, ids[3]); err != nil {
+	if err := s.DeleteTask(ctx, Task{ID: ids[3], Name: "deleted", Kind: "TCP", Target: "localhost:443", IntervalSec: 30, SlowMS: 200}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.LatestTasks(ctx)
