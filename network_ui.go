@@ -49,12 +49,12 @@ type networkState struct {
 	speedWindow                         chartWindow
 	ipEndpoint                          string
 	ip                                  *network.IPReport
-	local                               []network.Address
-	localLoaded                         bool
-	message                             [3]string
-	labLoss, labDelay, labJitter        int
-	labReport                           *networklab.QUICLabReport
-	labRunning                          bool
+	localAddressView
+	ipEdited                     bool
+	message                      [3]string
+	labLoss, labDelay, labJitter int
+	labReport                    *networklab.QUICLabReport
+	labRunning                   bool
 }
 
 func (s *networkState) revokeTransfer() {
@@ -151,7 +151,7 @@ func (s *networkState) start(page int) {
 			return
 		}
 		target := s.ipEndpoint
-		s.ip = nil
+		s.ip, s.ipEdited = nil, false
 		ctx, cancel, ch := s.begin(page)
 		go func() {
 			defer cancel()
@@ -710,52 +710,5 @@ func (a *workspace) speedChart(c *ui.Context) {
 			ui.Textf(c, a.tr("%.3f s · %.2f Mbps · %d cumulative bytes"), p.At.Seconds(), p.Mbps, p.Bytes).FontSize(12).Bold().FontFeatures("tnum")
 		}
 		ui.Text(c, a.tr("Upload rate measures bytes supplied to the HTTP transport, not TCP acknowledgment. Samples include read buffering and are not link speed.")).FontSize(11).TextColor(t.TextMuted)
-	})
-}
-func (a *workspace) ipView(c *ui.Context) {
-	s := &a.network
-	t := c.Theme()
-	reader := &a.readers[13]
-	ui.Scroll(c.Key("ip-scroll")).TrackScroll(&reader.scroll).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
-		ui.Row(c).Children(func() {
-			ui.Text(c, a.tr("Local interfaces")).FontSize(16).Bold()
-			ui.Spacer(c)
-			if ui.Button(c, a.tr("Refresh local addresses")).Clicked() {
-				var e error
-				s.local, e = network.LocalAddresses()
-				s.localLoaded = true
-				if e != nil {
-					s.message[2] = "Local interface enumeration failed"
-				}
-			}
-		})
-		if !s.localLoaded {
-			ui.Text(c, a.tr("Inspect active local interfaces without network requests.")).FontSize(12).TextColor(t.TextMuted)
-		}
-
-		ui.Column(c).Padding(14).Gap(8).Border(1, t.Border).Background(t.Surface).Radius(9).Children(func() {
-			ui.Text(c, a.tr("External IP / ASN provider")).FontSize(16).Bold()
-			ui.TextInput(c.Key("ip-endpoint"), &s.ipEndpoint).Label(a.tr("IP information endpoint")).Placeholder(a.tr("https://your-ip-info-provider/path")).MaxLength(2048).Disabled(a.anyBusy())
-			ui.Text(c, a.tr("Explicit request only. Prefer HTTPS. The provider sees your connection; response may be a plain IP or JSON with ip, asn and org.")).FontSize(11).TextColor(t.TextMuted)
-			a.networkActions(c, 13, "Query provider")
-			a.networkNotice(c, 13)
-		})
-		if s.ip != nil {
-			v := s.ip
-			reader.mark(ui.Text(c, a.tr(v.State)+" · "+v.Provider)).FontSize(12).Bold()
-			ui.Text(c, "IP: "+v.IP).FontSize(16).Bold()
-			ui.Textf(c, a.tr("ASN %s · Organization %s"), v.ASN, v.Organization).FontSize(12)
-			ui.Text(c, a.tr(v.Detail)).FontSize(11).TextColor(t.TextMuted)
-		}
-		for i, v := range s.local {
-			reader.mark(ui.Row(c.Key(fmt.Sprintf("local-%d", i)))).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, v.Interface).Width(85).Bold().FontSize(12)
-				ui.Text(c, v.IP).Grow(1).MinWidth(0).FontSize(12).SingleLine().Tooltip(v.IP)
-				ui.Text(c, v.Family).FontSize(11).TextColor(t.TextMuted)
-				if ui.Button(c, a.tr("Copy")).Tooltip(a.tr("Copy address")).Clicked() {
-					a.copyText(c, v.IP)
-				}
-			})
-		}
 	})
 }

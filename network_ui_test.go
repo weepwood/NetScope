@@ -131,7 +131,12 @@ func TestNetworkRouteAndIPUI(t *testing.T) {
 	if e := tt.Click("Refresh local addresses"); e != nil {
 		t.Fatal(e)
 	}
-	if !s.localLoaded {
+	until := time.Now().Add(4 * time.Second)
+	for s.pending != nil && time.Now().Before(until) {
+		a.service(time.Now())
+		time.Sleep(time.Millisecond)
+	}
+	if !s.localLoaded || s.localFailed {
 		t.Fatal("no local inspection")
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

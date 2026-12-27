@@ -2,6 +2,11 @@ package main
 
 func init() {
 	for k, v := range map[string]string{
+		"Local interface enumeration failed":                      "无法读取本机接口，请稍后重试。",
+		"Hide addresses":                                          "隐藏地址",
+		"Reading local addresses…":                                "正在读取本机地址…",
+		"Refresh failed. Showing the previous local addresses.":   "刷新失败，当前仍显示上次读取的本机地址。",
+		"No active local addresses found.":                        "未发现活动的本机地址。",
 		"Run DNSSEC validation separately from cache observation": "DNSSEC 校验和缓存观测需要分别进行。",
 		"EXPLICIT RESOLVER (required)":                            "指定解析器（必填）",
 		"PROXY (required)":                                        "代理地址（必填）",

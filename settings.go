@@ -317,7 +317,8 @@ func (a *workspace) finishRestore(safety string) {
 	a.network.speedWindow.reset()
 	a.network.speedRoute = 0
 	a.network.speedIndex = 0
-	a.network.ip = nil
+	a.network.ip, a.network.ipEdited = nil, false
+	a.network.localAddressView = localAddressView{}
 	a.network.labReport = nil
 	s.notice = "Restore completed; reloading local workspace…"
 	a.reloadLocalData(a.library.store, func(e error) {
