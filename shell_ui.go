@@ -84,7 +84,11 @@ func (a *workspace) activity() activityView {
 		if a.storage.kind == "export" {
 			page = 1
 		}
-		return activityView{label: "Storage operation running", page: page}
+		label := "Storage operation running"
+		if a.storage.canceling {
+			label = "Canceling…"
+		}
+		return activityView{label: label, page: page, action: "Cancel operation", disabled: a.storage.canceling, stop: a.cancelStorage}
 	case a.sessions.busy:
 		return activityView{"Session running", "Cancel session", sessionPage, a.sessions.canceling, a.sessions.stop}
 	case a.network.busy:
@@ -128,9 +132,9 @@ func (a *workspace) statusBar(c *ui.Context) {
 			if ui.Button(c, a.tr("View task")).Tooltip(a.tr(pages[v.page].title)).Clicked() {
 				a.navigate(v.page)
 			}
-			if v.stop != nil && ui.Button(c, a.tr(v.action)).Disabled(v.disabled).Clicked() {
-				v.stop()
-			}
+		}
+		if v.stop != nil && (v.page != a.page || a.storageBusy()) && ui.Button(c, a.tr(v.action)).Disabled(v.disabled).Clicked() {
+			v.stop()
 		}
 		if a.library.problem != "" {
 			ui.Text(c, a.tr("History storage error")).FontSize(10).TextColor(t.Danger).Tooltip(a.library.problem)

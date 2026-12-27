@@ -18,7 +18,14 @@ type settingsState struct {
 	selected                              string
 	confirm                               bool
 	confirmName                           string
+	preview                               journal.BackupPreview
 	notice                                string
+}
+
+func (s *settingsState) resetRestore() {
+	s.confirm = false
+	s.confirmName = ""
+	s.preview = journal.BackupPreview{}
 }
 
 func (a *workspace) applyPreferences() {
@@ -125,6 +132,8 @@ func (a *workspace) settingsView(c *ui.Context) {
 	if !s.initialized {
 		s.initialized = true
 		s.draft = a.prefs
+	}
+	if !s.backupsLoaded && !s.loadingBackups && !a.library.reloading {
 		a.refreshBackups()
 	}
 	locked := a.anyBusy() || a.library.scheduler.EnabledCount() > 0
@@ -181,33 +190,16 @@ func (a *workspace) settingsView(c *ui.Context) {
 					a.startBackup()
 				}
 				if ui.Button(c, a.tr("Refresh backups")).Disabled(locked).Clicked() {
-					s.confirm = false
-					s.confirmName = ""
+					s.resetRestore()
 					a.refreshBackups()
 				}
 			})
 			if len(s.backups) > 0 {
 				if ui.Select(c.Key("backup-selection"), &s.selected, s.backups).Disabled(locked).Changed() {
-					s.confirm = false
-					s.confirmName = ""
+					s.resetRestore()
 				}
-				if !s.confirm {
-					if ui.Button(c, a.tr("Restore selected backup")).Disabled(locked).Clicked() {
-						s.confirm = true
-						s.confirmName = s.selected
-					}
-				} else {
-					ui.Text(c, a.tr("Restore replaces records, monitors and settings; v2+ replaces presets, v3 replaces sessions. A safety backup is created first.")).FontSize(12).Bold()
-					ui.Text(c, s.confirmName).FontSize(10).TextColor(t.TextMuted).SingleLine()
-					ui.Row(c).Gap(8).Children(func() {
-						if ui.Button(c, a.tr("Cancel")).Clicked() {
-							s.confirm = false
-							s.confirmName = ""
-						}
-						if ui.Button(c, a.tr("Confirm restore")).Disabled(locked).Clicked() {
-							a.restoreSelected()
-						}
-					})
+				if ui.Button(c, a.tr("Preview restore")).Disabled(locked || s.confirm || s.selected == "").Clicked() {
+					a.reviewBackup()
 				}
 			} else if s.loadingBackups {
 				ui.Text(c, a.tr("Loading backups…")).FontSize(11).TextColor(t.TextMuted)
@@ -219,19 +211,21 @@ func (a *workspace) settingsView(c *ui.Context) {
 			ui.Text(c, a.tr(s.notice)).FontSize(12).TextColor(t.TextMuted)
 		}
 	})
+	if s.confirm {
+		a.restoreDialog(c)
+	}
 }
 func (a *workspace) restoreSelected() {
 	s := &a.settings
 	if a.anyBusy() || a.library.scheduler.EnabledCount() > 0 || !s.confirm || a.library.store == nil {
 		return
 	}
-	if s.confirmName == "" || s.confirmName != s.selected {
-		s.confirm = false
-		s.confirmName = ""
+	if s.confirmName == "" || s.confirmName != s.selected || s.confirmName != s.preview.Name || a.page != 14 {
+		s.resetRestore()
 		s.notice = "Backup selection changed; confirm again"
 		return
 	}
-	a.startRestore(s.confirmName)
+	a.startRestore(s.preview)
 }
 func (a *workspace) finishRestore(safety string) {
 	s := &a.settings
@@ -258,8 +252,7 @@ func (a *workspace) finishRestore(safety string) {
 	a.network.speedIndex = 0
 	a.network.ip = nil
 	a.network.labReport = nil
-	s.confirm = false
-	s.confirmName = ""
+	s.resetRestore()
 	s.backupsLoaded = false
 	s.loadingBackups = false
 	s.notice = "Restore completed; reloading local workspace…"

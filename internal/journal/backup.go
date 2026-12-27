@@ -2,6 +2,7 @@ package journal
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -9,13 +10,14 @@ import (
 	"io"
 	"net"
 	"net/url"
-	"netscope/internal/session"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"netscope/internal/session"
 )
 
 const maxBackupBytes = 128 << 20
@@ -280,10 +282,20 @@ func (s *Store) Backups() ([]string, error) {
 	return names, nil
 }
 func (s *Store) loadBackup(name string) (Snapshot, error) {
-	return s.readBackup(context.Background(), name)
+	b, err := s.readBackup(context.Background(), name)
+	return b.Snapshot, err
 }
-func (s *Store) readBackup(ctx context.Context, name string) (Snapshot, error) {
-	var b Snapshot
+
+type verifiedBackup struct {
+	Snapshot
+	digest [sha256.Size]byte
+}
+
+func (s *Store) readBackup(ctx context.Context, name string) (verifiedBackup, error) {
+	var b verifiedBackup
+	if err := ctx.Err(); err != nil {
+		return b, err
+	}
 	if name == "" || filepath.Base(name) != name || !strings.HasPrefix(name, "netscope-") || !strings.HasSuffix(name, ".json") {
 		return b, errors.New("invalid backup selection")
 	}
@@ -304,24 +316,50 @@ func (s *Store) readBackup(ctx context.Context, name string) (Snapshot, error) {
 		return b, e
 	}
 	defer f.Close()
-	d := json.NewDecoder(io.LimitReader(&contextReader{ctx: ctx, r: f}, maxBackupBytes+1))
-	d.DisallowUnknownFields()
-	if e = decodeSnapshot(d, &b); e != nil {
+	opened, e := f.Stat()
+	if e != nil {
 		return b, e
 	}
-	if e = d.Decode(new(any)); e != io.EOF {
+	if !os.SameFile(i, opened) || !opened.Mode().IsRegular() || opened.Size() > maxBackupBytes {
+		return b, errors.New("backup file changed while opening")
+	}
+	// Identify exactly the bytes validated below, including trailing whitespace.
+	h := sha256.New()
+	reader := &io.LimitedReader{R: &contextReader{ctx: ctx, r: f}, N: maxBackupBytes + 1}
+	d := json.NewDecoder(io.TeeReader(reader, h))
+	d.DisallowUnknownFields()
+	if e = decodeSnapshot(d, &b.Snapshot); e != nil {
+		return b, e
+	}
+	if _, e = d.Token(); e != io.EOF {
+		if ctx.Err() != nil {
+			return b, ctx.Err()
+		}
 		return b, errors.New("unexpected trailing backup data")
 	}
-
-	return b, b.validate()
+	if reader.N <= 0 || maxBackupBytes+1-reader.N != opened.Size() {
+		return b, errors.New("backup size changed while reading")
+	}
+	if e := b.validate(); e != nil {
+		return b, e
+	}
+	copy(b.digest[:], h.Sum(nil))
+	return b, ctx.Err()
 }
 
 // Restore replaces known tables transactionally after validating a logical backup.
 // A new pre-restore backup is mandatory. No arbitrary SQL or file replacement.
 func (s *Store) Restore(ctx context.Context, name string) (string, error) {
+	return s.restore(ctx, name, nil)
+}
+
+func (s *Store) restore(ctx context.Context, name string, preview *BackupPreview) (string, error) {
 	b, e := s.readBackup(ctx, name)
 	if e != nil {
 		return "", e
+	}
+	if preview != nil && b.digest != preview.digest {
+		return "", ErrBackupChanged
 	}
 	safety, e := s.Backup(ctx)
 	if e != nil {
@@ -332,6 +370,16 @@ func (s *Store) Restore(ctx context.Context, name string) (string, error) {
 		return safety, e
 	}
 	defer tx.Rollback()
+	now := time.Now()
+	if preview != nil {
+		fresh, err := b.preview(ctx, tx, name, now)
+		if err != nil {
+			return safety, err
+		}
+		if fresh != *preview {
+			return safety, ErrBackupChanged
+		}
+	}
 	if _, e = tx.ExecContext(ctx, "DELETE FROM records; DELETE FROM tasks;"); e != nil {
 		return safety, e
 	}
@@ -384,7 +432,7 @@ func (s *Store) Restore(ctx context.Context, name string) (string, error) {
 			}
 		}
 	}
-	if e = pruneSessions(ctx, tx, time.Now()); e != nil {
+	if e = prune(ctx, tx, now); e != nil {
 		return safety, e
 	}
 

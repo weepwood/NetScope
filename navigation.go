@@ -6,8 +6,10 @@ func (a *workspace) navigate(page int) {
 	if page < 0 || page >= len(pages) || a.page == page {
 		return
 	}
-	a.settings.confirm = false
-	a.settings.confirmName = ""
+	if a.storage.kind == "preview" {
+		a.cancelStorage()
+	}
+	a.settings.resetRestore()
 	a.library.confirmRetention = 0
 	a.library.confirmClear = false
 	a.library.confirmDelete = 0
@@ -36,7 +38,7 @@ func (a *workspace) navigate(page int) {
 }
 func (a *workspace) shortcuts(c *ui.Context) {
 	// Do not consume keys needed by native text fields or popup controls.
-	if a.commands.open {
+	if a.commands.open || a.settings.confirm {
 		return
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyK) {

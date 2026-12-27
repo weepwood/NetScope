@@ -80,9 +80,11 @@ func TestSettingsBackupRestoreUI(t *testing.T) {
 	if e := l.store.Clear(context.Background()); e != nil {
 		t.Fatal(e)
 	}
-	if e := tt.Click("Restore selected backup"); e != nil {
+	if e := tt.Click("Preview restore"); e != nil {
 		t.Fatal(e)
 	}
+	waitStorage(t, a)
+	tt.SetSize(1050, 720)
 	if !a.settings.confirm {
 		t.Fatal("missing confirmation")
 	}
