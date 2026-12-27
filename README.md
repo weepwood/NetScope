@@ -4,7 +4,7 @@
 
 本地优先的原生网络诊断工作台。MyGo v0.11.1 / Go 1.27.3+，原生 UI，不依赖 Electron 或浏览器运行时。
 
-当前版本 **v0.13.1**。提供 macOS Universal、macOS ARM64 和 Windows x64 安装包。下载：[GitHub Release v0.13.1](https://github.com/weepwood/NetScope/releases/tag/v0.13.1)。
+已发布的 [**v0.13.1**](https://github.com/weepwood/NetScope/releases/tag/v0.13.1) 提供 macOS Universal、macOS ARM64 和 Windows x64 安装包。下文的 [P13 本地改进](docs/P13.md) 尚未发布，旧安装包不含这些改动。
 
 - [macOS Universal DMG](https://github.com/weepwood/NetScope/releases/download/v0.13.1/NetScope-0.13.1-macOS-universal.dmg)
 - [macOS ARM64 DMG](https://github.com/weepwood/NetScope/releases/download/v0.13.1/NetScope-0.13.1-macOS-arm64.dmg)
@@ -12,6 +12,7 @@
 
 - macOS 不使用 Apple Developer ID 签名、不进行公证；App 仅保留无身份的 ad-hoc 签名。Gatekeeper 可能提示无法验证开发者。
 - Windows 安装程序未进行 Authenticode 签名，SmartScreen 可能显示未知发布者提示。下载后请先校验 Release 中的 SHA-256。
+- **Windows 验证说明**　[v0.13.1 构建日志](https://github.com/weepwood/NetScope/actions/runs/47392551911) 中有 11 项测试失败，旧流程仍继续上传安装包。修订后的流程默认只验证，具体情况见 [验收记录](docs/QA.md#windows-发布流程复查与本地修正)。
 - 安装包、平台差异与限制见 [v0.13.1 发布记录](docs/RELEASE-v0.13.1.md)；图标与视觉规范见 [品牌规范](docs/BRAND.md)。
 
 ## 开发
@@ -27,12 +28,23 @@ go build -o netscope .
 # 或 go tool mygo dev
 ```
 
+从源码启动也会使用系统配置目录里的本地数据，启动时会执行保留策略。macOS 上可运行 `python3 scripts/test-macos-app.py`，在独立临时目录验证真实窗口、单实例、重启和数据库异常处理。其余检查命令见 [P13 验证方法](docs/P13.md#如何复验)。
+
+## P13 本地数据与历史回看（未发布）
+
+- 按 **F6** 筛选历史，选择当前页、最近 1,000 条或全部匹配项。需要分享数量时，可只导出各工具的状态统计。
+- 从历史详情定位关联观测，跨页选择 A/B。组合诊断的已保存会话可搜索、分页、查看及单独删除。
+- 按 **F8** 检查本地数据库，按文件名或日期查找备份。恢复前可核对当前、恢复后和过期的数据量，并自动创建安全副本。
+- 默认保留 30 天，最多保存 10,000 条历史和 100 个会话。缩短期限前可预览受影响的两类数据。备份、导出和数据库均未加密。
+
+详见 [操作说明与兼容边界](docs/P13.md) 和 [开发验收](docs/QA.md)。
+
 ## P0 连接诊断
 
 - HTTP(S) 目标，自动 / IPv4 / IPv6；显式用户触发，取消、15 秒总超时。
 - DNS、TCP、TLS、HTTP/1.1 分层诊断，真实网络测量，证书校验。
 - HTTP 状态码只表明收到响应，不代表业务健康；不跟随重定向、不下载正文。
-- 最多 30 条会话内历史，复制纯文本报告，不落盘、不发送遥测。
+- 可复制当前纯文本报告，无遥测。启用历史保存后会写入本地 SQLite 摘要，关闭后停止新增，已存记录仍保留。
 - 原生主题、窗口布局、键盘输入；支持简体中文与 English，首次启动默认简体中文。
 
 产品与技术方案见 [docs/PRODUCT.md](docs/PRODUCT.md)。
@@ -44,7 +56,7 @@ go build -o netscope .
 - Connectivity：TCP Ping / ICMP Ping、IPv4 / IPv6 / Compare、5/10/20 次重复采样、实时 Native 曲线、失败率/确认的 Echo 丢包率、P50/P95/P99 和相邻 RTT 变化。
 - DNS Inspector：系统与最多两个指定 DNS 解析器对照、A/AAAA/CNAME、TTL（指定 DNS）、UDP 截断后的 TCP 回退。
 - macOS ICMP 双栈已验证；Windows 使用系统 `ping.exe`，支持英文/简体中文输出解析，仍待 Windows 实机验收；Linux 适配待实机验证。
-- P1 结果在内存中，各页保留最近一次运行；P0 会话历史保持原语义。
+- 各页保留最近一次运行的结果。启用历史保存后，摘要可在历史页查看。
 
 详见 [P1 设计与边界](docs/P1.md) 及 [验收](docs/QA.md)。
 
@@ -95,7 +107,7 @@ go build -o netscope .
 - 备份、恢复与导出后台执行，统一存储任务互斥和备份校验。
 - 连通性、监控和性能图表采样检查器，动态刻度及状态标记。
 - F6 历史、F7 监控、F8 设置；中文/英文、深浅色和窄窗口矩阵测试。
-- 仍为本地开发版，详见 [P6](docs/P6.md) 与待验收边界。
+- 该阶段的验收范围见 [P6](docs/P6.md)。
 
 ## P7 专业 UI 与交互体验
 
@@ -103,24 +115,24 @@ go build -o netscope .
 - Cmd/Ctrl+K 双语快速导航；显式复用脱敏目标，不自动发起网络任务。
 - 监控趋势与吞吐量图表原生 2×/4× 缩放、滑块平移、重置及采样检查。
 - 原生短时动效，遵循系统减少动态效果与高对比度偏好。
-- 仍为本地开发版，详见 [P7](docs/P7.md) 与验收边界。
+- 该阶段的验收范围见 [P7](docs/P7.md)。
 
 ## P8 专业诊断工作流与数据分析
 
-- 新增证据工作台：32 个显式目标预设、最近目标、同主机历史关联、A/B 观测对照；最近 1000 条记录范围可见，不推断旧 session。
+- 证据工作台支持 32 个目标预设、最近目标、同主机历史关联、A/B 观测对照。P13 将关联范围扩展到全部保留的历史，最近目标仍从最近 1,000 条中选取。
 - HTTP/SSE Read 元数据与 SSE/WS 事件节奏分离；原生字节/间隔时间轴、范围缩放、采样检查。
 - 同轮直连/代理证据对照、上一轮内存报告对照；缺失阶段不编造数据，不推断因果。
-- SQLite schema 2，v1/v2 备份恢复兼容；旧版不能直接打开升级后的数据库，回退应使用升级前的独立数据副本。预设与备份仍为未加密本地数据。
+- P8 将 SQLite 结构升级到 v2，兼容 v1/v2 备份。回退旧版应使用升级前的独立数据副本。预设与备份仍为未加密本地数据。
 - 详见 [P8](docs/P8.md) 与 [验收](docs/QA.md)。
 
 ## P9 网络故障分析与诊断能力深化
 
 - 新增组合诊断会话：显式授权、有界顺序流程、跨页取消、TCP 连续观测、可选三轮路由与代理/SSE。
 - 独立会话 ID、最多 100 项结构化归档，证据规则、阶段时间轴、TCP 采样和路由矩阵；不虚构故障归因。
-- SQLite schema 3 与 v1/v2/v3 备份兼容，旧版回退须使用升级前独立数据副本；证据含观测 IP，仍为未加密本地存储。
+- P9 将 SQLite 结构升级到 v3，兼容 v1 至 v3 备份。证据含观测 IP，仍为未加密本地存储。
 - 详见 [P9](docs/P9.md) 与 [验收](docs/QA.md)。
 
-P9 补充：DNS Inspector 支持显式 DoH/DoT 与地址集合对照；Connectivity 新增 30/60/120 秒 TCP Hold；Route Trace 新增十轮有节奏的有限系统路由模式。真正原生 MTR 与 HTTP/3 仍待开发。
+P9 还增加了 DNS Inspector 的 DoH/DoT 与地址集合对照、Connectivity 的 30/60/120 秒 TCP Hold，以及 Route Trace 的十轮有限系统路由模式。HTTP/3 支持见下一阶段。
 
 ## P10 网络内核与专业诊断能力补全
 
