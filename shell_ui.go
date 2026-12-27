@@ -24,18 +24,36 @@ func (a *workspace) sidebar(c *ui.Context) {
 		}
 		ui.Divider(c)
 		current := strconv.Itoa(a.page)
+		_, h := c.Size()
+		compact := h < 690
+		reveal := a.trail.reveal || compact != a.trail.compact
+		a.trail.reveal, a.trail.compact = false, compact
 		if ui.Sidebar(c.Key("navigation"), &current, func() {
 			for group, section := range navigation {
-				sectionElement := ui.SidebarSection(c, a.tr(section.title), nil, func() {
+				items := func() {
 					for _, id := range section.pages {
 						spec := pages[id]
 						label := spec.label
 						if id == 1 && a.library.store == nil {
 							label = "Session history"
 						}
-						ui.SidebarItem(c, strconv.Itoa(id), navIcons[spec.icon], a.tr(label)).Padding(4, 8).Gap(7).Radius(7).Tooltip(a.tr(spec.title))
+						item := ui.SidebarItem(c, strconv.Itoa(id), navIcons[spec.icon], a.tr(label)).Padding(4, 8).Gap(7).Radius(7).Tooltip(a.tr(spec.title))
+						if compact {
+							item.Padding(2, 8)
+						}
+						if reveal && id == a.page {
+							item.ScrollIntoView()
+						}
 					}
-				})
+				}
+				if compact {
+					if group > 0 {
+						ui.Divider(c).Margin(1, 6)
+					}
+					items()
+					continue
+				}
+				sectionElement := ui.SidebarSection(c, a.tr(section.title), nil, items)
 				if group > 0 {
 					sectionElement.Margin(6, 0, 0, 0)
 				}
@@ -67,6 +85,7 @@ func (a *workspace) header(c *ui.Context) {
 			ui.Text(c.Key("page-title"), a.tr(pages[a.page].title)).FontSize(21).Bold()
 			ui.Text(c, a.tr(pages[a.page].description)).FontSize(11).TextColor(t.TextMuted)
 		})
+		a.navigationControls(c)
 	})
 }
 

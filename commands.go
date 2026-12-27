@@ -13,6 +13,7 @@ import (
 type commandState struct {
 	open   bool
 	query  string
+	cursor int
 	reuse  bool
 	target reusableTarget
 }
@@ -81,26 +82,35 @@ func (a *workspace) currentTarget() reusableTarget {
 func (a *workspace) openCommands() {
 	a.commands = commandState{open: true, target: a.currentTarget()}
 }
+
 func (a *workspace) commandMatches(q string) []int {
 	q = strings.ToLower(strings.TrimSpace(q))
-	var ids []int
+	words := strings.Fields(q)
+	var primary, secondary []int
 	for _, group := range navigation {
 		for _, id := range group.pages {
 			p := pages[id]
-			text := strings.ToLower(p.label + " " + p.title + " " + a.tr(p.label) + " " + a.tr(p.title) + " " + zh[p.label] + " " + zh[p.title] + " " + group.title)
-			match := true
-			for _, word := range strings.Fields(q) {
-				if !strings.Contains(text, word) {
+			name := strings.ToLower(p.label + " " + p.title + " " + zh[p.label] + " " + zh[p.title])
+			topics := p.topics + " " + strings.ToLower(group.title) + " " + zh[group.title]
+			match, byName := true, true
+			for _, word := range words {
+				if strings.Contains(name, word) {
+					continue
+				}
+				byName = false
+				if !strings.Contains(topics, word) {
 					match = false
 					break
 				}
 			}
-			if match {
-				ids = append(ids, id)
+			if match && byName {
+				primary = append(primary, id)
+			} else if match {
+				secondary = append(secondary, id)
 			}
 		}
 	}
-	return ids
+	return append(primary, secondary...)
 }
 func reuseSupported(page int) bool {
 	return page == 0 || page == 3 || page == 4 || page == 5 || page == 6 || page == 11
@@ -136,29 +146,61 @@ func (a *workspace) commandView(c *ui.Context) {
 					s.open = false
 				}
 			})
-			input := ui.SearchField(c.Key("command-search"), &s.query).Label(a.tr("Search tools")).Placeholder(a.tr("Search tools")).AutoFocus()
+			input := ui.SearchField(c.Key("command-search"), &s.query).Label(a.tr("Search tools")).Placeholder(a.tr("Search tools and actions")).MaxLength(120).AutoFocus()
 			ids := a.commandMatches(s.query)
+			reveal := input.Changed() || s.cursor >= len(ids)
+			if reveal {
+				s.cursor = 0
+			}
+			if len(ids) > 0 {
+				switch {
+				case input.Shortcut(0, ui.KeyDown):
+					s.cursor = (s.cursor + 1) % len(ids)
+					reveal = true
+				case input.Shortcut(0, ui.KeyUp):
+					s.cursor = (s.cursor + len(ids) - 1) % len(ids)
+					reveal = true
+				}
+			}
 			if s.target.host != "" {
 				ui.Checkbox(c.Key("reuse-target"), &s.reuse, a.tr("Reuse current target (origin only)")).Disabled(a.anyBusy())
 				if s.reuse {
 					ui.Text(c, s.target.origin).FontSize(11).TextColor(t.TextMuted).SingleLine()
 				}
 			}
-			if input.Submitted() && len(ids) == 1 {
-				a.chooseCommand(ids[0])
+			if input.Submitted() && len(ids) > 0 {
+				a.chooseCommand(ids[s.cursor])
+				return
 			}
+			ui.Row(c).Gap(8).Children(func() {
+				ui.Textf(c, a.tr("%d matches"), len(ids)).FontSize(11).TextColor(t.TextMuted)
+				ui.Spacer(c)
+				ui.Text(c, a.tr("↑ ↓ Select   Enter Open")).FontSize(11).TextColor(t.TextMuted)
+			})
 			ui.Scroll(c.Key("command-results")).Height(float32(min(230, max(38, len(ids)*34)))).Gap(4).Children(func() {
 				if len(ids) == 0 {
 					ui.Text(c, a.tr("No matching tools")).TextColor(t.TextMuted)
 				}
-				for _, id := range ids {
+				for index, id := range ids {
 					p := pages[id]
 					label := a.tr("Open") + " · " + a.tr(p.title)
 					if a.canReuse(id) {
 						label = a.tr("Reuse target") + " · " + a.tr(p.title)
 					}
-					if ui.Button(c.Key("command-"+p.label), label).Justify(ui.Start).Tooltip(a.tr(p.description)).Clicked() {
+					build := ui.Button
+					if index == s.cursor {
+						build = ui.PrimaryButton
+					}
+					item := build(c.Key("command-"+p.label), label).Justify(ui.Start).Tooltip(a.tr(p.description))
+					if index == s.cursor {
+						input.ActiveDescendant(item)
+						if reveal {
+							item.ScrollIntoView()
+						}
+					}
+					if item.Clicked() {
 						a.chooseCommand(id)
+						return
 					}
 				}
 			})
