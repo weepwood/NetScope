@@ -164,3 +164,34 @@ func TestExportSelectionCannotPublishStaleOrEmptyData(t *testing.T) {
 		t.Fatal(files, err)
 	}
 }
+
+func TestCSVKeepsColumnOrderAndEscapesOnlyFormulaPrefixes(t *testing.T) {
+	r := Record{
+		At:   time.Date(2026, 2, 3, 4, 5, 6, 7, time.FixedZone("UTC+8", 8*3600)),
+		Kind: "HTTP", Target: "https://sample.test/+test", Route: "直连", State: "OK",
+		LatencyMS: MS(5*time.Millisecond + 160*time.Microsecond), HTTPStatus: 200, Attempts: 2, Success: 1,
+		Note: "\ufeff\u2002\t\x7f@key, value\n第二行", Anomaly: "备注=1",
+	}
+	var buf bytes.Buffer
+	if err := Encode(&buf, "csv", []Record{r}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := csv.NewReader(&buf).ReadAll()
+	if err != nil || len(rows) != 2 {
+		t.Fatal(rows, err)
+	}
+	want := []string{"2026-02-02T20:05:06.000000007Z", "HTTP", "https://sample.test/+test", "直连", "OK", "5.160", "200", "2", "1", "'" + r.Note, "备注=1"}
+	if len(rows[1]) != len(want) {
+		t.Fatal(rows)
+	}
+	for i := range want {
+		if rows[1][i] != want[i] {
+			t.Fatalf("field %s = %q, want %q", rows[0][i], rows[1][i], want[i])
+		}
+	}
+	for _, text := range []string{"", "\t ", "\ufeff", "ok=1", "a@b.test", " 中文 · 笔记 - 1"} {
+		if csvSafe(text) != text {
+			t.Errorf("ordinary text changed: %q", text)
+		}
+	}
+}

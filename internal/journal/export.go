@@ -13,22 +13,32 @@ import (
 	"unicode"
 )
 
-func latency(r Record) string {
+func latency(r *Record) string {
 	if r.LatencyMS == nil {
 		return ""
 	}
 	return strconv.FormatFloat(*r.LatencyMS, 'f', 3, 64)
 }
-func fields(r Record) []string {
-	return []string{r.At.UTC().Format(time.RFC3339Nano), r.Kind, r.Target, r.Route, r.State, latency(r), strconv.Itoa(r.HTTPStatus), strconv.Itoa(r.Attempts), strconv.Itoa(r.Success), r.Note, r.Anomaly}
+
+// A fixed row can live on the stack for both encoders.
+func fields(r *Record) [len(headings)]string {
+	return [len(headings)]string{r.At.UTC().Format(time.RFC3339Nano), r.Kind, r.Target, r.Route, r.State, latency(r), strconv.Itoa(r.HTTPStatus), strconv.Itoa(r.Attempts), strconv.Itoa(r.Success), r.Note, r.Anomaly}
 }
 
-var headings = []string{"time_utc", "kind", "target", "route", "state", "latency_ms", "http_status", "attempts", "success", "note", "anomaly"}
+var headings = [...]string{"time_utc", "kind", "target", "route", "state", "latency_ms", "http_status", "attempts", "success", "note", "anomaly"}
 
 func csvSafe(s string) string {
-	t := strings.TrimLeftFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) || r == 0xfeff })
-	if t != "" && strings.ContainsRune("=+-@", rune(t[0])) {
-		return "'" + s
+	for _, r := range s {
+		switch r {
+		case '=', '+', '-', '@':
+			return "'" + s
+		}
+		if r > ' ' && r < 0x7f {
+			return s // Ordinary printable ASCII.
+		}
+		if !unicode.IsSpace(r) && !unicode.IsControl(r) && r != 0xfeff {
+			break
+		}
 	}
 	return s
 }
@@ -45,26 +55,26 @@ func encodeRecords(w io.Writer, format string, each recordSource) error {
 		return encodeHistoryJSON(w, each)
 	case "csv":
 		c := csv.NewWriter(w)
-		if err := c.Write(headings); err != nil {
+		if err := c.Write(headings[:]); err != nil {
 			return err
 		}
 		if err := each(func(r *Record) error {
-			f := fields(*r)
+			f := fields(r)
 			for i := range f {
 				f[i] = csvSafe(f[i])
 			}
-			return c.Write(f)
+			return c.Write(f[:])
 		}); err != nil {
 			return err
 		}
 		c.Flush()
 		return c.Error()
 	case "md":
-		if _, err := io.WriteString(w, "# NetScope history\n\n| "+strings.Join(headings, " | ")+" |\n|"+strings.Repeat(" --- |", len(headings))+"\n"); err != nil {
+		if _, err := io.WriteString(w, "# NetScope history\n\n| "+strings.Join(headings[:], " | ")+" |\n|"+strings.Repeat(" --- |", len(headings))+"\n"); err != nil {
 			return err
 		}
 		return each(func(r *Record) error {
-			for _, field := range fields(*r) {
+			for _, field := range fields(r) {
 				if _, err := io.WriteString(w, "| "); err != nil {
 					return err
 				}
