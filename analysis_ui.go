@@ -93,6 +93,50 @@ func (a *workspace) openAnalysisAt(kind, target string, id int64) {
 	a.loadEvidencePage()
 }
 
+// Carry IDs only across pages. The evidence reader rechecks membership in
+// the current host snapshot before displaying either side of a comparison.
+func (s *analysisState) previousBaseline(r journal.Record) int64 {
+	host := recordHost(r.Kind, r.Target)
+	if s.baseline > 0 && s.baseline != r.ID && host != "" && recordHost("", s.host) == host {
+		return s.baseline
+	}
+	return 0
+}
+
+func (a *workspace) compareFromHistory(r journal.Record) {
+	host := recordHost(r.Kind, r.Target)
+	if host == "" || r.ID <= 0 || a.storageBusy() || a.closing || a.library.store == nil {
+		return
+	}
+	s := &a.analysis
+	baseline := s.previousBaseline(r)
+	a.navigate(analysisPage)
+	s.host, s.kind, s.offset, s.anchor, s.selected = host, r.Kind, 0, r.ID, 0
+	s.tab, s.baseline, s.candidate = 1, r.ID, 0
+	if baseline != 0 {
+		s.tab, s.baseline, s.candidate = 2, baseline, r.ID
+	}
+	a.loadEvidencePage()
+}
+
+func (a *workspace) locateComparedRecord(r journal.Record) {
+	if a.closing || a.storageBusy() || a.analysis.loading {
+		return
+	}
+	s := &a.analysis
+	s.tab, s.anchor, s.selected = 1, r.ID, 0
+	if s.kind != r.Kind {
+		s.kind = ""
+	}
+	a.loadEvidencePage()
+}
+
+func (s *analysisState) clearComparison() {
+	s.baseline, s.candidate = 0, 0
+	clear(s.records[s.visible:])
+	s.records = s.records[:s.visible]
+}
+
 func (a *workspace) savePreset() {
 	s := &a.analysis
 	if a.anyBusy() || a.closing || a.library.store == nil || s.saving {
@@ -297,19 +341,28 @@ func (a *workspace) relatedView(c *ui.Context) {
 	}
 	if strings.TrimSpace(s.host) == "" {
 		ui.Text(c, a.tr("Enter a hostname or choose a saved observation in History.")).FontSize(12).TextColor(t.TextMuted)
+		ui.Row(c).Children(func() {
+			if ui.Button(c, a.tr("Review history")).Clicked() {
+				a.navigate(1)
+			}
+		})
 		return
 	}
 	ui.Textf(c, a.tr("%d matches · %d saved observations"), s.matched, s.index.total).FontSize(12).Bold()
 	ui.Row(c).Gap(8).Children(func() {
 		ui.Textf(c, "A: %s   B: %s", selectionID(s.baseline), selectionID(s.candidate)).FontSize(11).TextColor(t.TextMuted).Grow(1)
 		if ui.Button(c, a.tr("Clear selection")).Disabled(s.baseline == 0 && s.candidate == 0).Clicked() {
-			s.baseline, s.candidate = 0, 0
-			clear(s.records[s.visible:])
-			s.records = s.records[:s.visible]
+			s.clearComparison()
 		}
 	})
 	if s.matched == 0 {
 		ui.Text(c, a.tr("No matching observations")).TextColor(t.TextMuted)
+		if s.kind != "" && len(s.index.byHost[hostAndKind{host: recordHost("", s.host)}]) > 0 {
+			if ui.Button(c, a.tr("Show all kinds")).Disabled(a.storageBusy()).Clicked() {
+				s.kind, s.offset, s.selected, s.anchor = "", 0, 0, 0
+				a.loadEvidencePage()
+			}
+		}
 		return
 	}
 	ui.Row(c).Gap(8).Children(func() {
@@ -430,20 +483,43 @@ func recordSummary(r journal.Record) string {
 	return strings.Join(lines, "\n")
 }
 func comparableRecords(a, b journal.Record) bool {
-	if a.ID <= 0 || b.ID <= 0 || a.ID == b.ID || a.Kind != b.Kind || a.Target != b.Target || a.Route != b.Route || a.TaskID != b.TaskID || a.State != "OK" || b.State != "OK" || a.LatencyMS == nil || b.LatencyMS == nil {
-		return false
+	return comparisonLimit(a, b) == ""
+}
+
+func comparisonLimit(a, b journal.Record) string {
+	switch {
+	case a.ID <= 0 || b.ID <= 0 || a.ID == b.ID:
+		return "Choose two different saved observations."
+	case a.Kind != b.Kind:
+		return "These tools measure different operations."
+	case a.Target != b.Target || a.Route != b.Route || a.TaskID != b.TaskID:
+		return "Target, route and monitor must match."
+	case a.State != "OK" || b.State != "OK" || a.LatencyMS == nil || b.LatencyMS == nil:
+		return "Both observations need a successful outcome and a measured duration."
 	}
 	// DNS qtype, transfer payload, route and stream observation duration differ.
 	// Only compare like metrics whose configuration is available in summaries.
 	switch a.Kind {
 	case "Diagnostics", "TCP", "ICMP", "Monitor TCP", "Monitor HTTP":
-		return true
+		return ""
 	}
-	return false
+	return "These summaries lack the settings needed to compare durations."
 }
 func (a *workspace) historyCompare(c *ui.Context) {
 	s := &a.analysis
 	t := c.Theme()
+	ui.Row(c).Gap(8).Wrap().Children(func() {
+		if ui.Button(c, a.tr("Choose observations")).Clicked() {
+			s.tab, s.scroll.Y = 1, 0
+		}
+		ui.Spacer(c)
+		if ui.Button(c, a.tr("Swap A/B")).Disabled(s.baseline == 0 || s.candidate == 0).Clicked() {
+			s.baseline, s.candidate = s.candidate, s.baseline
+		}
+		if ui.Button(c, a.tr("Clear selection")).Disabled(s.baseline == 0 && s.candidate == 0).Clicked() {
+			s.clearComparison()
+		}
+	})
 	var x, y *journal.Record
 	for i := range s.records {
 		r := &s.records[i]
@@ -458,7 +534,12 @@ func (a *workspace) historyCompare(c *ui.Context) {
 	ui.Row(c).Gap(8).Wrap().Children(func() {
 		for i, r := range []*journal.Record{x, y} {
 			ui.Column(c.Key(fmt.Sprintf("compare-%d", i))).Grow(1).MinWidth(160).Padding(12).Gap(7).Radius(cardRadius).Border(1, t.Border).Background(t.Surface).Children(func() {
-				ui.Text(c, []string{"A · " + a.tr("Baseline"), "B · " + a.tr("Candidate")}[i]).Bold()
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+					ui.Text(c, []string{"A · " + a.tr("Baseline"), "B · " + a.tr("Candidate")}[i]).Bold().Grow(1)
+					if r != nil && ui.Button(c, []string{a.tr("Locate A"), a.tr("Locate B")}[i]).Disabled(a.storageBusy() || s.loading).Clicked() {
+						a.locateComparedRecord(*r)
+					}
+				})
 				if r == nil {
 					ui.Text(c, a.tr("Not selected")).TextColor(t.TextMuted)
 					return
@@ -473,10 +554,11 @@ func (a *workspace) historyCompare(c *ui.Context) {
 		}
 	})
 	if x != nil && y != nil {
-		if comparableRecords(*x, *y) {
+		if reason := comparisonLimit(*x, *y); reason == "" {
 			ui.Textf(c, a.tr("Observed duration difference B − A: %+.2f ms"), *y.LatencyMS-*x.LatencyMS).FontSize(16).Bold()
 		} else {
 			ui.Text(c, a.tr("No comparable duration delta for these observations.")).FontSize(12).TextColor(t.Warning)
+			ui.Text(c, a.tr(reason)).FontSize(12).TextColor(t.TextMuted)
 		}
 		ui.Text(c, a.tr("Different times and hidden configuration may affect results; differences do not establish a cause.")).FontSize(11).TextColor(t.TextMuted)
 		if ui.Button(c, a.tr("Copy comparison")).Clicked() {
@@ -505,7 +587,7 @@ func historyComparisonText(a, b journal.Record) string {
 	if comparableRecords(a, b) {
 		out += fmt.Sprintf("\nObserved duration difference B − A: %+.2f ms", *b.LatencyMS-*a.LatencyMS)
 	} else {
-		out += "\nNo comparable duration delta for these observations."
+		out += "\nNo comparable duration delta for these observations. " + comparisonLimit(a, b)
 	}
 	return out + "\nDifferent times and hidden configuration may affect results; differences do not establish a cause."
 }

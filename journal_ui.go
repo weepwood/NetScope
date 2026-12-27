@@ -897,6 +897,15 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 							if ui.Button(c, a.tr("Related evidence")).Disabled(recordHost(r.Kind, r.Target) == "").Clicked() {
 								a.openAnalysisAt(r.Kind, r.Target, r.ID)
 							}
+							if l.removal.ids == nil && recordHost(r.Kind, r.Target) != "" {
+								label, hint := a.tr("Set as A"), a.tr("Set baseline")
+								if id := a.analysis.previousBaseline(r); id != 0 {
+									label, hint = a.tr("Compare with A"), a.tr("Baseline")+" "+selectionID(id)
+								}
+								if ui.Button(c, label).Tooltip(hint).Disabled(a.storageBusy() || l.refreshPending || l.dirty).Clicked() {
+									a.compareFromHistory(r)
+								}
+							}
 							if ui.Button(c, a.tr("Copy target")).Clicked() {
 								a.copyText(c, r.Target)
 							}

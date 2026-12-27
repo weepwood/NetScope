@@ -2,6 +2,18 @@ package main
 
 func init() {
 	for key, value := range map[string]string{
+		"Set as A":            "设为 A",
+		"Compare with A":      "与 A 对比",
+		"Show all kinds":      "显示所有类型",
+		"Swap A/B":            "交换 A/B",
+		"Locate A":            "定位 A",
+		"Locate B":            "定位 B",
+		"Choose observations": "选择观测记录",
+		"Choose two different saved observations.":                             "请选择两条不同的已保存记录。",
+		"These tools measure different operations.":                            "两条记录使用的工具不同，测量内容也不同。",
+		"Target, route and monitor must match.":                                "目标、线路和监控任务需要一致。",
+		"Both observations need a successful outcome and a measured duration.": "两条记录都需要观测成功并有实测耗时。",
+		"These summaries lack the settings needed to compare durations.":       "这类摘要未保留比较耗时所需的完整设置。",
 		"Custom dates…":     "自定义日期…",
 		"Local dates":       "本地日期",
 		"Edit dates…":       "修改日期…",
