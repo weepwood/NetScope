@@ -10,8 +10,9 @@ func (a *workspace) navigate(page int) {
 		a.cancelStorage()
 	}
 	a.settings.resetRestore()
-	a.library.confirmRetention = 0
-	a.library.confirmClear = false
+	a.library.exportOpen = false
+	a.library.retentionOpen = false
+	a.library.resetRetention()
 	a.library.confirmDelete = 0
 	a.network.authorized = false
 	a.tools.holdEchoAuthorized = false
@@ -38,7 +39,7 @@ func (a *workspace) navigate(page int) {
 }
 func (a *workspace) shortcuts(c *ui.Context) {
 	// Do not consume keys needed by native text fields or popup controls.
-	if a.commands.open || a.settings.confirm {
+	if a.commands.open || a.settings.confirm || a.library.exportOpen || a.library.retentionOpen {
 		return
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyK) {

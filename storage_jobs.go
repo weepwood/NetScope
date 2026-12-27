@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"time"
 
@@ -79,18 +78,21 @@ func (a *workspace) startRestore(preview journal.BackupPreview) {
 	}
 }
 func (a *workspace) startExport(format string) {
-	f := a.library.filter()
-	f.BeforeID = 0
-	f.Limit = 1000
+	l := &a.library
+	if !l.exportOpen || l.unapplied() || l.dirty || l.refreshPending {
+		return
+	}
+	f := l.history.ExportFilter(journal.ExportScope(l.exportScope))
+	if f.Limit <= 0 || f.Limit > journal.MaxRecords {
+		return
+	}
 	if a.startStorage("export", func(ctx context.Context, s *journal.Store) storageResult {
-		rows, e := s.Query(ctx, f)
-		if e != nil {
-			return storageResult{err: e}
-		}
-		path, e := s.Export(format, rows)
-		return storageResult{path: path, count: len(rows), err: e}
+		path, e := s.ExportHistory(ctx, format, f)
+		return storageResult{path: path, count: f.Limit, err: e}
 	}) {
-		a.library.notice = "Exporting history…"
+		l.exportOpen = false
+		l.exportPath = ""
+		l.notice = "Exporting history…"
 	}
 }
 func (a *workspace) collectStorage() bool {
@@ -107,11 +109,17 @@ func (a *workspace) collectStorage() bool {
 		if r.kind == "export" {
 			if errors.Is(r.err, context.Canceled) {
 				a.library.notice = "Export canceled"
+			} else if errors.Is(r.err, journal.ErrHistoryChanged) {
+				a.library.notice = "History changed. Refresh before exporting."
+				a.library.dirty = true
 			} else if r.err != nil {
 				a.library.fail(r.err)
 				a.library.notice = "Export failed"
 			} else {
-				a.library.notice = fmt.Sprintf(a.tr("Exported %d records (up to 1000 latest matches): %s"), r.count, r.path)
+				a.library.exportPath = r.path
+				a.library.exportCount = r.count
+				a.library.notice = ""
+				a.library.scroll.Y = 0
 			}
 			return true
 		}

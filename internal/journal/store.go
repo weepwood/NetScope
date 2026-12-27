@@ -34,7 +34,9 @@ type Task struct {
 type Filter struct {
 	Search, Kind, State string
 	TaskID              int64
-	BeforeID            int64
+	BeforeID, ThroughID int64
+	Since               time.Time
+	AnomaliesOnly       bool
 	Limit               int
 }
 
@@ -169,23 +171,6 @@ func (s *Store) Prune(ctx context.Context, now time.Time) error {
 		return e
 	}
 	defer tx.Rollback()
-	if e = prune(ctx, tx, now); e != nil {
-		return e
-	}
-	return tx.Commit()
-}
-func (s *Store) SetRetention(ctx context.Context, n int, now time.Time) error {
-	if n != 7 && n != 30 && n != 90 {
-		return errors.New("retention must be 7, 30 or 90 days")
-	}
-	tx, e := s.db.BeginTx(ctx, nil)
-	if e != nil {
-		return e
-	}
-	defer tx.Rollback()
-	if _, e = tx.ExecContext(ctx, "UPDATE settings SET value=? WHERE key='retention_days'", n); e != nil {
-		return e
-	}
 	if e = prune(ctx, tx, now); e != nil {
 		return e
 	}
@@ -364,51 +349,11 @@ func scan(rows *sql.Rows) (Record, error) {
 	return r, e
 }
 func (s *Store) Query(ctx context.Context, f Filter) ([]Record, error) {
-	q := "SELECT " + columns + " FROM records WHERE 1=1"
-	var args []any
-	if f.Search != "" {
-		q += " AND (instr(lower(target),lower(?))>0 OR instr(lower(route),lower(?))>0 OR instr(lower(note),lower(?))>0)"
-		args = append(args, f.Search, f.Search, f.Search)
-	}
-	if f.Kind != "" {
-		q += " AND kind=?"
-		args = append(args, f.Kind)
-	}
-	if f.State != "" {
-		q += " AND state=?"
-		args = append(args, f.State)
-	}
-	if f.TaskID > 0 {
-		q += " AND task_id=?"
-		args = append(args, f.TaskID)
-	}
-	if f.BeforeID > 0 {
-		q += " AND id<?"
-		args = append(args, f.BeforeID)
-	}
 	limit := f.Limit
 	if limit <= 0 {
 		limit = PageSize
 	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	q += " ORDER BY id DESC LIMIT ?"
-	args = append(args, limit)
-	rows, e := s.db.QueryContext(ctx, q, args...)
-	if e != nil {
-		return nil, e
-	}
-	defer rows.Close()
-	var out []Record
-	for rows.Next() {
-		r, e := scan(rows)
-		if e != nil {
-			return nil, e
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return readRecords(ctx, s.db, f, min(limit, LatestLimit))
 }
 func (s *Store) Series(ctx context.Context, id int64, limit int) ([]Record, error) {
 	r, e := s.Query(ctx, Filter{TaskID: id, Limit: limit})

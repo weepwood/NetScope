@@ -3,7 +3,7 @@ package journal
 import (
 	"context"
 	"encoding/csv"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -35,55 +35,128 @@ func csvSafe(s string) string {
 
 var markdownEscape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\\", "\\\\", "|", "\\|", "\r", " ", "\n", " ", "[", "\\[", "]", "\\]", "*", "\\*", "`", "\\`")
 
-func markdownSafe(s string) string { return markdownEscape.Replace(s) }
-func Encode(w io.Writer, format string, records []Record) error {
+var ErrHistoryChanged = errors.New("history changed, refresh the selection before exporting")
+
+type recordSource func(func(*Record) error) error
+
+func encodeRecords(w io.Writer, format string, each recordSource) error {
 	switch format {
 	case "json":
-		enc := json.NewEncoder(w)
-		enc.SetIndent("", "  ")
-		return enc.Encode(struct {
-			Schema  int
-			Records []Record
-		}{1, records})
+		s := newJSONStream(w)
+		s.enc.SetIndent("    ", "  ")
+		s.text("{\n  \"Schema\": 1,\n  \"Records\": [")
+		first := true
+		if err := each(func(r *Record) error {
+			if !first {
+				s.text(",")
+			}
+			first = false
+			s.text("\n    ")
+			s.value(r)
+			return s.err
+		}); err != nil {
+			return err
+		}
+		s.text("\n  ]\n}\n")
+		return s.err
 	case "csv":
 		c := csv.NewWriter(w)
-		if e := c.Write(headings); e != nil {
-			return e
+		if err := c.Write(headings); err != nil {
+			return err
 		}
-		for _, r := range records {
-			f := fields(r)
+		if err := each(func(r *Record) error {
+			f := fields(*r)
 			for i := range f {
 				f[i] = csvSafe(f[i])
 			}
-			if e := c.Write(f); e != nil {
-				return e
-			}
+			return c.Write(f)
+		}); err != nil {
+			return err
 		}
 		c.Flush()
 		return c.Error()
 	case "md":
-		if _, e := fmt.Fprintln(w, "# NetScope history\n\n| "+strings.Join(headings, " | ")+" |\n|"+strings.Repeat(" --- |", len(headings))); e != nil {
-			return e
+		if _, err := io.WriteString(w, "# NetScope history\n\n| "+strings.Join(headings, " | ")+" |\n|"+strings.Repeat(" --- |", len(headings))+"\n"); err != nil {
+			return err
 		}
-		for _, r := range records {
-			f := fields(r)
-			for i := range f {
-				f[i] = markdownSafe(f[i])
+		return each(func(r *Record) error {
+			for _, field := range fields(*r) {
+				if _, err := io.WriteString(w, "| "); err != nil {
+					return err
+				}
+				if _, err := markdownEscape.WriteString(w, field); err != nil {
+					return err
+				}
+				if _, err := io.WriteString(w, " "); err != nil {
+					return err
+				}
 			}
-			if _, e := fmt.Fprintln(w, "| "+strings.Join(f, " | ")+" |"); e != nil {
-				return e
-			}
-		}
-		return nil
+			_, err := io.WriteString(w, "|\n")
+			return err
+		})
 	default:
 		return fmt.Errorf("unsupported export format")
 	}
 }
-func (s *Store) Export(format string, records []Record) (string, error) {
+
+func Encode(w io.Writer, format string, records []Record) error {
+	return encodeRecords(w, format, func(emit func(*Record) error) error {
+		for i := range records {
+			if err := emit(&records[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Store) exportFile(ctx context.Context, format string, encode func(io.Writer) error) (string, error) {
 	if format != "json" && format != "csv" && format != "md" {
 		return "", fmt.Errorf("unsupported format")
 	}
-	return writeLocalFile(context.Background(), filepath.Join(s.Dir, "exports"), format, func(w io.Writer) error {
+	return writeLocalFile(ctx, filepath.Join(s.Dir, "exports"), format, encode)
+}
+
+func (s *Store) Export(format string, records []Record) (string, error) {
+	return s.exportFile(context.Background(), format, func(w io.Writer) error {
 		return Encode(w, format, records)
+	})
+}
+
+// ExportHistory writes a bounded selection from a single SQLite cursor. Do
+// not publish the file if the selection shrank after the user reviewed it.
+func (s *Store) ExportHistory(ctx context.Context, format string, f Filter) (string, error) {
+	if f.Limit < 1 || f.Limit > MaxRecords || f.ThroughID <= 0 {
+		return "", errors.New("invalid history export range")
+	}
+	return s.exportFile(ctx, format, func(w io.Writer) error {
+		rows, err := selectRecords(ctx, s.db, f, f.Limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		return encodeRecords(w, format, func(emit func(*Record) error) error {
+			count := 0
+			for rows.Next() {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				r, err := scan(rows)
+				if err != nil {
+					return err
+				}
+				if err = emit(&r); err != nil {
+					return err
+				}
+				count++
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			if count != f.Limit {
+				return ErrHistoryChanged
+			}
+			return nil
+		})
 	})
 }

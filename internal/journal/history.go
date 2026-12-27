@@ -1,0 +1,140 @@
+package journal
+
+import (
+	"context"
+	"database/sql"
+)
+
+const LatestLimit = 1000
+
+// HistoryPage keeps the visible rows, totals and export boundary from one
+// read transaction. ThroughID prevents later inserts from shifting a selection.
+type HistoryPage struct {
+	Filter                                     Filter
+	Records                                    []Record
+	HasNext                                    bool
+	Total, Matched                             int
+	OK, Failed, Partial, Canceled, Unavailable int
+}
+
+func (f Filter) where() (string, []any) {
+	q := " WHERE 1=1"
+	var args []any
+	if f.Search != "" {
+		q += " AND (instr(lower(target),lower(?))>0 OR instr(lower(route),lower(?))>0 OR instr(lower(note),lower(?))>0 OR instr(lower(anomaly),lower(?))>0)"
+		args = append(args, f.Search, f.Search, f.Search, f.Search)
+	}
+	if f.Kind != "" {
+		q += " AND kind=?"
+		args = append(args, f.Kind)
+	}
+	if f.State != "" {
+		q += " AND state=?"
+		args = append(args, f.State)
+	}
+	if f.TaskID > 0 {
+		q += " AND task_id=?"
+		args = append(args, f.TaskID)
+	}
+	if !f.Since.IsZero() {
+		q += " AND at_ms>=?"
+		args = append(args, f.Since.UnixMilli())
+	}
+	if f.AnomaliesOnly {
+		q += " AND anomaly<>''"
+	}
+	if f.ThroughID > 0 {
+		q += " AND id<=?"
+		args = append(args, f.ThroughID)
+	}
+	if f.BeforeID > 0 {
+		q += " AND id<?"
+		args = append(args, f.BeforeID)
+	}
+	return q, args
+}
+
+func selectRecords(ctx context.Context, db dbQuery, f Filter, limit int) (*sql.Rows, error) {
+	where, args := f.where()
+	return db.QueryContext(ctx, "SELECT "+columns+" FROM records"+where+" ORDER BY id DESC LIMIT ?", append(args, limit)...)
+}
+
+func readRecords(ctx context.Context, db dbQuery, f Filter, limit int) ([]Record, error) {
+	rows, err := selectRecords(ctx, db, f, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Record
+	for rows.Next() {
+		r, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) History(ctx context.Context, filter Filter) (HistoryPage, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return HistoryPage{}, err
+	}
+	defer tx.Rollback()
+	p := HistoryPage{Filter: filter}
+	// The summary describes all matches, independent of the page cursor.
+	filter.BeforeID = 0
+	where, args := filter.where()
+	err = tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM records),
+		coalesce(max(id),0), count(*),
+		count(*) FILTER (WHERE state='OK'),
+		count(*) FILTER (WHERE state='Failed'),
+		count(*) FILTER (WHERE state='Partial'),
+		count(*) FILTER (WHERE state='Canceled'),
+		count(*) FILTER (WHERE state='Unavailable')
+		FROM records`+where, args...).Scan(&p.Total, &p.Filter.ThroughID, &p.Matched,
+		&p.OK, &p.Failed, &p.Partial, &p.Canceled, &p.Unavailable)
+	if err != nil {
+		return HistoryPage{}, err
+	}
+	p.Filter.Limit = PageSize
+	if p.Matched > 0 {
+		p.Records, err = readRecords(ctx, tx, p.Filter, PageSize+1)
+		if err != nil {
+			return HistoryPage{}, err
+		}
+		if len(p.Records) > PageSize {
+			p.HasNext = true
+			p.Records = p.Records[:PageSize]
+		}
+	}
+	return p, tx.Commit()
+}
+
+type ExportScope int
+
+const (
+	ExportLatest ExportScope = iota
+	ExportPage
+	ExportAll
+)
+
+// ExportFilter returns the exact range and expected number of rows. The
+// default remains the latest 1000 matches. A larger export requires opt-in.
+func (p HistoryPage) ExportFilter(scope ExportScope) Filter {
+	f := p.Filter
+	switch scope {
+	case ExportLatest:
+		f.BeforeID = 0
+		f.Limit = min(p.Matched, LatestLimit)
+	case ExportPage:
+		f.Limit = len(p.Records)
+	case ExportAll:
+		f.BeforeID = 0
+		f.Limit = p.Matched
+	default:
+		return Filter{}
+	}
+	return f
+}
