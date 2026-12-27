@@ -35,6 +35,9 @@ type sessionState struct {
 	progress                           string
 	count                              int
 	current                            *session.Session
+	failedSave                         *session.Session
+	scroll                             ui.ScrollState
+	jumpToEvidence                     bool
 	notice                             string
 	stage, observation, metric, index  int
 	window                             chartWindow
@@ -69,7 +72,8 @@ func (a *workspace) startSession() {
 		return
 	}
 	s.revoke()
-	s.current = nil
+	s.current, s.failedSave = nil, nil
+	s.scroll.Y = 0
 	s.resetReport()
 	s.notice = ""
 	s.progress = "Connection"
@@ -115,27 +119,9 @@ func (a *workspace) collectSession() {
 				return
 			}
 			s.current = e.result
+			s.failedSave = nil
 			if a.library.store != nil && !a.library.historyDisabled {
-				s.notice = "Saving session…"
-				result := *e.result
-				job := journalJob{kind: "save session", write: true, run: func(ctx context.Context, store *journal.Store) (any, error) {
-					return nil, store.SaveSession(ctx, result)
-				}}
-				job.apply = func(_ any, err error) {
-					if err != nil {
-						s.notice = err.Error()
-						a.library.fail(err)
-						a.receipt(sessionPage, "Session not saved")
-						return
-					}
-					s.notice = "Session saved"
-					s.archive.discard()
-				}
-				if err := a.library.db.submitOrError(job); err != nil {
-					s.notice = err.Error()
-					a.library.fail(err)
-					a.receipt(sessionPage, "Session not saved")
-				}
+				a.queueSessionSave()
 			} else {
 				s.notice = "Session kept in memory only"
 			}
@@ -145,6 +131,59 @@ func (a *workspace) collectSession() {
 		}
 	}
 }
+func (a *workspace) canRetrySessionSave() bool {
+	s := &a.sessions
+	return s.current != nil && s.current == s.failedSave && !a.library.historyDisabled && a.library.store != nil
+}
+
+func (a *workspace) retrySessionSave() {
+	if a.page != sessionPage || a.sessions.tab != 0 || a.anyBusy() || a.closing || !a.canRetrySessionSave() {
+		return
+	}
+	a.queueSessionSave()
+}
+
+func (a *workspace) queueSessionSave() {
+	s := &a.sessions
+	current := s.current
+	result := *current
+	s.notice = "Saving session…"
+	s.failedSave = nil
+	job := journalJob{kind: "save session", write: true, run: func(ctx context.Context, store *journal.Store) (any, error) {
+		return store.SaveSessionWithResult(ctx, result)
+	}}
+	job.apply = func(value any, err error) {
+		if err == nil {
+			s.archive.discard()
+			if a.library.problem == "Session not saved" {
+				a.library.problem = ""
+			}
+		}
+		if s.current != current {
+			return
+		}
+		switch {
+		case err != nil:
+			s.notice = "Session not saved"
+			if !a.library.historyDisabled {
+				s.failedSave = current
+			}
+			if a.library.problem == "" {
+				a.library.problem = "Session not saved"
+			}
+			a.receipt(sessionPage, "Session not saved")
+		case !value.(bool):
+			s.notice = "Outside archive limits. The report is available in memory only."
+			a.receipt(sessionPage, "Session not saved")
+		default:
+			s.notice = "Session saved"
+		}
+	}
+	if err := a.library.db.submitOrError(job); err != nil {
+		job.apply(nil, err)
+	}
+}
+
 func (s *sessionState) resetReport() {
 	s.stage, s.observation, s.index, s.metric, s.streamView = 0, 0, 0, 0, 0
 	s.window.reset()
@@ -159,6 +198,16 @@ func (a *workspace) sessionView(c *ui.Context) {
 			s.revoke()
 			s.archive.discard()
 			s.resetReport()
+		}
+		if s.tab == 0 && s.current != nil {
+			ui.Spacer(c)
+			if s.scroll.Y > 100 {
+				if ui.Button(c, a.tr("Back to plan")).Clicked() {
+					s.scroll.Y = 0
+				}
+			} else if ui.Button(c, a.tr("View evidence")).Clicked() {
+				s.jumpToEvidence = true
+			}
 		}
 		if s.tab == 1 {
 			ui.Spacer(c)
@@ -180,7 +229,15 @@ func (a *workspace) sessionView(c *ui.Context) {
 		s.authorized = false
 		s.confirmed = session.Config{}
 	}
-	ui.Scroll(c.Key("session-scroll")).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
+	if a.canRetrySessionSave() {
+		ui.Row(c.Key("session-retry")).Gap(8).Padding(8, pageInset).AlignItems(ui.Center).Background(t.Surface).Children(func() {
+			ui.Text(c, a.tr("Save failed. Retry with this report before running a new session.")).FontSize(12).TextColor(t.Warning).Grow(1).MinWidth(0)
+			if ui.Button(c, a.tr("Retry save")).Disabled(locked).Clicked() {
+				a.retrySessionSave()
+			}
+		})
+	}
+	ui.Scroll(c.Key("session-scroll")).TrackScroll(&s.scroll).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
 		ui.Column(c).Padding(14).Gap(9).Border(1, t.Border).Radius(cardRadius).Background(t.Surface).Children(func() {
 			ui.Text(c, a.tr("Diagnostic plan")).FontSize(16).Bold()
 			ui.TextInput(c.Key("session-target"), &s.target).Label(a.tr("Target URL")).Placeholder("https://host/path").MaxLength(4096).Disabled(locked)
@@ -243,7 +300,7 @@ func (a *workspace) sessionView(c *ui.Context) {
 			if s.busy {
 				ui.Textf(c, a.tr("Running: %s · %d observations"), a.tr(s.progress), s.count).FontSize(12).TextColor(t.Accent)
 			}
-			if s.notice != "" {
+			if s.notice != "" && !(s.notice == "Session not saved" && a.canRetrySessionSave()) {
 				ui.Text(c, a.tr(s.notice)).FontSize(11).TextColor(t.TextMuted)
 			}
 		})
@@ -256,7 +313,12 @@ func (a *workspace) sessionView(c *ui.Context) {
 func (a *workspace) sessionReport(c *ui.Context, r session.Session) {
 	s := &a.sessions
 	t := c.Theme()
-	ui.Column(c.Key("session-report")).Padding(12).Gap(8).Border(1, t.Border).Radius(cardRadius).Background(t.Surface).Children(func() {
+	panel := ui.Column(c.Key("session-report")).Padding(12).Gap(8).Border(1, t.Border).Radius(cardRadius).Background(t.Surface)
+	if s.tab == 0 && s.jumpToEvidence {
+		panel.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollStart})
+		s.jumpToEvidence = false
+	}
+	panel.Children(func() {
 		ui.Row(c).Gap(8).Wrap().Children(func() {
 			ui.Text(c, a.tr("Session evidence")).FontSize(16).Bold().Grow(1)
 			a.statusText(c, r.State)
@@ -566,6 +628,7 @@ func (a *workspace) reuseSessionPlan(p session.Plan) {
 	s := &a.sessions
 	s.revoke()
 	s.tab = 0
+	s.scroll.Y = 0
 	s.archive.discard()
 	s.resetReport()
 	s.target = p.Origin

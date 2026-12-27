@@ -58,6 +58,7 @@ func (a *workspace) applyPreferenceChanges(previous *journal.Preferences) {
 	a.advanced.keepPrevious = a.prefs.SaveHistory
 	if !a.prefs.SaveHistory {
 		a.history = nil
+		a.sessions.failedSave = nil
 		a.library.scheduler.PauseAll()
 		for i := range a.advanced.results {
 			a.advanced.results[i].previous = nil
@@ -261,7 +262,7 @@ func (a *workspace) settingsView(c *ui.Context) {
 			}
 			if a.library.problem != "" {
 				ui.Text(c, a.tr("Last storage error")).FontSize(12).Bold().TextColor(t.Warning).Tooltip(a.library.problem)
-				ui.Text(c, a.library.problem).FontSize(11).SingleLine().TextColor(t.TextMuted).Tooltip(a.library.problem)
+				ui.Text(c, a.tr(a.library.problem)).FontSize(11).SingleLine().TextColor(t.TextMuted).Tooltip(a.tr(a.library.problem))
 			}
 			ui.Text(c, a.tr("Logical JSON backups contain history, sessions, monitors, presets and preferences. They are not encrypted.")).FontSize(11).TextColor(t.TextMuted)
 			a.backupControls(c)

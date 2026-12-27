@@ -2,6 +2,11 @@ package main
 
 func init() {
 	for key, value := range map[string]string{
+		"Back to plan":  "返回计划",
+		"View evidence": "查看证据",
+		"Outside archive limits. The report is available in memory only.":   "已超出归档保留范围，报告仅保留在内存中。",
+		"Save failed. Retry with this report before running a new session.": "会话保存失败。可在下一次运行前重试保存当前报告。",
+		"Retry save":     "重试保存",
 		"Dismiss notice": "收起提示",
 		"Dismiss export": "收起导出结果",
 		"Settings could not be saved. Your changes are still here.": "未能保存设置。修改已保留，可重试或放弃。",

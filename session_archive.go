@@ -42,7 +42,7 @@ func (a *workspace) expireArchivedSessions(ids []string) {
 	}
 	s := &a.sessions
 	if s.current != nil && slices.Contains(ids, s.current.ID) {
-		s.current = nil
+		s.current, s.failedSave = nil, nil
 		s.notice = ""
 		if ar.detail == nil {
 			s.resetReport()
@@ -140,7 +140,7 @@ func (a *workspace) removeArchived() {
 			ar.notice = "Saved session removed"
 		}
 		if s.current != nil && slices.ContainsFunc(deleted, func(v journal.SavedSession) bool { return v.ID == s.current.ID }) {
-			s.current = nil
+			s.current, s.failedSave = nil, nil
 			s.notice = ""
 			s.resetReport()
 		}

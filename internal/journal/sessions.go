@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"slices"
 	"time"
 
 	"netscope/internal/session"
@@ -89,22 +90,33 @@ func insertSession(ctx context.Context, tx *sql.Tx, v session.Session) error {
 	return e
 }
 func (s *Store) SaveSession(ctx context.Context, v session.Session) error {
+	_, err := s.SaveSessionWithResult(ctx, v)
+	return err
+}
+
+// SaveSessionWithResult reports whether the committed archive actually
+// contains this session. A delayed retry may already be outside retention.
+func (s *Store) SaveSessionWithResult(ctx context.Context, v session.Session) (bool, error) {
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
-		return e
+		return false, e
 	}
 	defer tx.Rollback()
 	if e = insertSession(ctx, tx, v); e != nil {
-		return e
+		return false, e
 	}
 	days, e := retentionDays(ctx, tx)
 	if e != nil {
-		return e
+		return false, e
 	}
-	if _, e = pruneSessions(ctx, tx, time.Now().AddDate(0, 0, -days).UnixMilli()); e != nil {
-		return e
+	removed, e := pruneSessions(ctx, tx, time.Now().AddDate(0, 0, -days).UnixMilli())
+	if e != nil {
+		return false, e
 	}
-	return tx.Commit()
+	if e = tx.Commit(); e != nil {
+		return false, e
+	}
+	return !slices.Contains(removed, v.ID), nil
 }
 func pruneSessions(ctx context.Context, tx *sql.Tx, cutoff int64) ([]string, error) {
 	// Expired sessions are always a suffix of the time-ordered archive.
