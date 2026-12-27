@@ -9,8 +9,9 @@ import (
 // Keep page IDs only. Never capture editable fields, reports or consent in
 // a second history, and apply the same cleanup rules on every transition.
 type pageTrail struct {
-	back, forward   []int
-	reveal, compact bool
+	back, forward []int
+	reveal        bool
+	sidebarHeight float32
 }
 
 const maxPageTrail = 32

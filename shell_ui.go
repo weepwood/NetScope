@@ -10,12 +10,21 @@ import (
 func (a *workspace) sidebar(c *ui.Context) {
 	t := c.Theme()
 	_, h := c.Size()
-	compact := h < 690
+	compact := h < 710
 	short := h < 610
 	itemGap := float32(2)
-	if short {
+	// Reserve the brand, search, group headings/dividers and footer before
+	// sharing the remaining height between rows. At the default 720 DIP,
+	// full-height rows used to push Settings and About below the fold.
+	reserved := float32(342)
+	switch {
+	case short:
 		itemGap = 1
+		reserved = 178 // footer folded into the brand
+	case compact:
+		reserved = 228 // divider groups
 	}
+	rowHeight := max(21, min(30, (h-reserved)/float32(len(pages))))
 	ui.Column(c.Key("sidebar")).Width(196).Shrink(0).Padding(10, 10, 8, 10).Gap(7).Background(t.Surface).BorderEndWidth(1).BorderColor(t.Border).Children(func() {
 		ui.Row(c).Padding(6, 4).Gap(9).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Size(32, 32).Radius(9).Background(t.Accent).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
@@ -40,8 +49,8 @@ func (a *workspace) sidebar(c *ui.Context) {
 		}
 		ui.Divider(c)
 		current := strconv.Itoa(a.page)
-		reveal := a.trail.reveal || compact != a.trail.compact
-		a.trail.reveal, a.trail.compact = false, compact
+		reveal := a.trail.reveal || h != a.trail.sidebarHeight
+		a.trail.reveal, a.trail.sidebarHeight = false, h
 		if ui.Sidebar(c.Key("navigation"), &current, func() {
 			for group, section := range navigation {
 				items := func() {
@@ -51,10 +60,8 @@ func (a *workspace) sidebar(c *ui.Context) {
 						if id == 1 && a.library.store == nil {
 							label = "Session history"
 						}
-						item := ui.SidebarItem(c, strconv.Itoa(id), navIcons[spec.icon], a.tr(label)).Padding(4, 8).Gap(7).Radius(7).Tooltip(a.tr(spec.title))
-						if compact {
-							item.Padding(1, 8).MinHeight(21)
-						}
+						item := ui.SidebarItem(c, strconv.Itoa(id), navIcons[spec.icon], a.tr(label)).
+							Padding(1, 8).MinHeight(rowHeight).Gap(7).Radius(7).Tooltip(a.tr(spec.title))
 						if reveal && id == a.page {
 							item.ScrollIntoView()
 						}
@@ -67,7 +74,7 @@ func (a *workspace) sidebar(c *ui.Context) {
 					items()
 					continue
 				}
-				sectionElement := ui.SidebarSection(c, a.tr(section.title), nil, items)
+				sectionElement := ui.SidebarSection(c, a.tr(section.title), nil, items).Gap(1)
 				if group > 0 {
 					sectionElement.Margin(6, 0, 0, 0)
 				}
