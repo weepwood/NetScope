@@ -15,6 +15,7 @@ type observationPicker struct {
 	ids    map[int64]bool
 	review journal.ClearReview
 	rows   []journal.Record
+	scroll ui.ScrollState
 	open   bool
 }
 
@@ -43,18 +44,20 @@ func (a *workspace) reviewRemoval(single int64) {
 		return
 	}
 	p.review, p.rows, p.open = l.history.ClearReview, rows, true
+	p.scroll = ui.ScrollState{}
 }
 
 func (a *workspace) removeHistory() {
 	l := &a.library
-	p := l.removal
+	p := &l.removal
 	if !p.open || !a.mayRemoveHistory() || len(p.rows) == 0 || p.review != l.history.ClearReview {
 		return
 	}
+	review, rows := p.review, p.rows
 	l.removal = observationPicker{}
 	l.clearPending = true
 	job := journalJob{kind: "remove selected observations", write: true, run: func(ctx context.Context, s *journal.Store) (any, error) {
-		return nil, s.RemoveReviewed(ctx, p.review, p.rows)
+		return nil, s.RemoveReviewed(ctx, review, rows)
 	}}
 	job.apply = func(_ any, err error) {
 		l.clearPending = false
@@ -124,16 +127,52 @@ func (a *workspace) removalCheck(c *ui.Context, r journal.Record) {
 	}
 }
 
+const (
+	reviewRows      = 4
+	reviewRowHeight = 54
+	reviewGap       = 6
+	reviewStride    = reviewRowHeight + reviewGap
+	reviewHeight    = reviewRows*reviewStride - reviewGap
+)
+
+func (a *workspace) removalSummary(c *ui.Context, p *observationPicker) {
+	n := len(p.rows)
+	ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+		ui.Textf(c, a.tr("Remove %d · Keep %d"), n, p.review.Total-n).FontSize(13).TextColor(c.Theme().Danger).Bold().Grow(1)
+		if n <= reviewRows {
+			return
+		}
+		// Align button jumps with whole rows, even after a partial wheel
+		// scroll. The last group may overlap the preceding one.
+		y := max(0, min(int(p.scroll.Y+0.5), (n-reviewRows)*reviewStride))
+		// Include only rows intersecting the viewport, not the gaps.
+		first := (y+reviewGap)/reviewStride + 1
+		last := (y + reviewHeight + reviewStride - 1) / reviewStride
+		step := func(label string, icon *ui.SVG, to int) {
+			b := ui.Button(c.Key(label), "").Label(a.tr(label)).Tooltip(a.tr(label)).Size(30, 28).Padding(0).Disabled(y == to*reviewStride)
+			b.Children(func() { ui.Icon(c, icon).FontSize(16) })
+			if b.Clicked() {
+				p.scroll.Y = float32(to * reviewStride)
+			}
+		}
+		const groupHeight = reviewRows * reviewStride
+		step("Previous selection group", backIcon, max(0, (y-1)/groupHeight*reviewRows))
+		ui.Textf(c, "%d–%d / %d", first, last, n).FontSize(12).FontFeatures("tnum")
+		step("Next selection group", nextIcon, min(n-reviewRows, (y/groupHeight+1)*reviewRows))
+	})
+}
+
 func (a *workspace) removalDialog(c *ui.Context) {
 	p := &a.library.removal
 	t := c.Theme()
 	ui.Modal(c.Key("remove-review"), &p.open, func() {
 		ui.Column(c).Width(448).MaxWidthPercent(94).Gap(12).Children(func() {
 			ui.Text(c, a.tr("Remove selected observations?")).FontSize(17).Bold()
-			ui.Textf(c, a.tr("Remove %d · Keep %d"), len(p.rows), p.review.Total-len(p.rows)).FontSize(13).TextColor(t.Danger).Bold()
-			ui.Scroll(c.Key("remove-observations")).Height(float32(min(188, len(p.rows)*59))).Gap(6).Children(func() {
+			a.removalSummary(c, p)
+			height := min(reviewHeight, len(p.rows)*reviewStride-reviewGap)
+			ui.Scroll(c.Key("remove-observations")).TrackScroll(&p.scroll).KeepScrollbars(true).Height(float32(height)).Gap(reviewGap).Children(func() {
 				for _, r := range p.rows {
-					ui.Column(c.Key(fmt.Sprint(r.ID))).Padding(8).Gap(4).Background(t.Background).Radius(6).Children(func() {
+					ui.Column(c.Key(fmt.Sprint(r.ID))).Height(reviewRowHeight).Padding(8, 14, 8, 8).Gap(4).Background(t.Background).Radius(6).Children(func() {
 						kind := a.tr(r.Kind)
 						if r.HTTPStatus > 0 {
 							if r.Kind != "HTTP" {
@@ -153,7 +192,11 @@ func (a *workspace) removalDialog(c *ui.Context) {
 				if ui.Button(c, a.tr("Cancel")).Clicked() {
 					p.open = false
 				}
-				if ui.Button(c, a.tr("Confirm removal")).TextColor(t.Danger).Disabled(!a.mayRemoveHistory() || p.review != a.library.history.ClearReview).Clicked() {
+				confirm := a.tr("Confirm removal")
+				if len(p.rows) > reviewRows {
+					confirm = fmt.Sprintf(a.tr("Remove all %d selected"), len(p.rows))
+				}
+				if ui.Button(c, confirm).TextColor(t.Danger).Disabled(!a.mayRemoveHistory() || p.review != a.library.history.ClearReview).Clicked() {
 					a.removeHistory()
 				}
 			})

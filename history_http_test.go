@@ -100,6 +100,9 @@ func TestHTTPHistoryControlsAndExportReview(t *testing.T) {
 	if !l.removal.open || !tt.HasText("HTTP 503 · https://service.test") || !tt.HasText("HTTP 404 · https://service.test") {
 		t.Fatal("removal review lost response codes", tt.Texts())
 	}
+	if l.removal.scroll.MaxY != 0 || tt.HasText(a.tr("Next selection group")) {
+		t.Fatal("four records should fit without scrolling", l.removal.scroll.MaxY)
+	}
 	captureAdvanced(t, tt, "p14-remove-http-zh")
 	for _, action := range []string{"Cancel", "Cancel selection"} {
 		if err := tt.Click(a.tr(action)); err != nil {

@@ -61,6 +61,57 @@ func TestPickReviewCancelAndRemoveHistory(t *testing.T) {
 	}
 }
 
+func TestRemovalReviewScrollAndReopen(t *testing.T) {
+	a := historyFixture(t, 65)
+	l := &a.library
+	tt := ui.NewTester(a.view, 800, 560)
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	click("Select…")
+	click("Select page")
+	click("Review removal…")
+	p := &l.removal
+	check := func(want string, position float32) {
+		t.Helper()
+		if !tt.HasText(want) || p.scroll.Y != position || !tt.HasText("Remove 50 · Keep 15") {
+			t.Fatalf("expected %s at %v, got %v of %v: %v", want, position, p.scroll.Y, p.scroll.MaxY, tt.Texts())
+		}
+		b, ok := tt.Find("Remove all 50 selected")
+		if !ok || b.Y < 0 || b.Y+b.H > 560 || len(p.rows) != 50 || l.db.WritesPending() != 0 {
+			t.Fatal("review changed selection, queued a write or hid confirmation", b)
+		}
+	}
+	check("1–4 / 50", 0)
+	tt.Scroll(400, 280, 0, 25)
+	tt.Frame()
+	check("1–5 / 50", 25)
+	click("Next selection group")
+	check("5–8 / 50", 4*reviewStride)
+	click("Previous selection group")
+	check("1–4 / 50", 0)
+	tt.Scroll(400, 280, 0, 1e5)
+	tt.Frame()
+	check("47–50 / 50", 46*reviewStride)
+	captureAdvanced(t, tt, "p14-remove-last-en")
+	click("Previous selection group")
+	check("45–48 / 50", 44*reviewStride)
+	click("Next selection group")
+	check("47–50 / 50", p.scroll.MaxY)
+	click("Cancel")
+	click("Review removal…")
+	check("1–4 / 50", 0)
+	click("Cancel")
+	click("Cancel selection")
+	if l.removal.ids != nil || l.history.Total != 65 || l.db.Pending() != 0 {
+		t.Fatal("cancel affected history")
+	}
+}
+
 func TestHistoryRemovalRejectsChangedDataAndAbandonedSelection(t *testing.T) {
 	a := historyFixture(t, 53)
 	l := &a.library
