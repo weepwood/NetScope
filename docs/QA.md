@@ -1,6 +1,40 @@
 # NetScope 开发与验收记录
 
-[本次本地验证](#p13-本地验证) · [Windows 发布流程复查](#windows-发布流程复查与本地修正) · [操作与复验说明](P13.md)
+[P14 跨平台回归](#p14-跨平台回归) · [P13 本地验证](#p13-本地验证) · [Windows 旧版发布流程复查](#windows-发布流程复查与本地修正) · [工作台操作](P14.md) · [本地数据](P13.md)
+
+## P14 跨平台回归
+
+v0.14.0 的回归使用 GitHub 托管的 macOS 和 Windows runner。以下数据记录开发过程中指定提交的结果。合并前的最终检查见 [PR #1](https://github.com/weepwood/NetScope/pull/1/checks)，发行包对应标签的构建见 [Desktop regression](https://github.com/weepwood/NetScope/actions/workflows/regression.yml)。P13 及更早的本地记录保留各自的运行提交和当时的限制。
+
+### 发现与复验
+
+- [Windows 小窗口测试](https://github.com/weepwood/NetScope/actions/runs/52072634287) 在 800 × 560 英文环境发现底部“关于”入口被裁切。同一阶段 [macOS 检查](https://github.com/weepwood/NetScope/actions/runs/52072637703) 已通过。调整紧凑侧栏后，[Windows](https://github.com/weepwood/NetScope/actions/runs/52073122194) 和 [macOS](https://github.com/weepwood/NetScope/actions/runs/52073127580) 都能访问全部入口。
+- [macOS 调度用例](https://github.com/weepwood/NetScope/actions/runs/52076264237) 和 [Windows 调度用例](https://github.com/weepwood/NetScope/actions/runs/52076259312) 暴露出测试夹具错误，初始载入完成后没有待刷新记录。改为实际入队写入，再核对唤醒和刷新结果。[macOS](https://github.com/weepwood/NetScope/actions/runs/52076588832) 和 [Windows](https://github.com/weepwood/NetScope/actions/runs/52076585985) 复验通过。
+- [macOS](https://github.com/weepwood/NetScope/actions/runs/52077458670) 和 [Windows](https://github.com/weepwood/NetScope/actions/runs/52077455230) 在同一提交上复验了双语结果跳转、跨页滚动位置和保存重试。界面检查采用 MyGo Tester 和合成数据。抽查截图与真实窗口启动分开进行。
+
+### 首次完整组包回归
+
+[运行 52078130297](https://github.com/weepwood/NetScope/actions/runs/52078130297) 在 PR 头提交 `c9c3ca1` 上通过。随后补充了时间轴动态翻译与启动目录故障提示，需以对应提交的检查结果为准。
+
+| 范围 | 验证内容与结果 |
+| --- | --- |
+| macOS | 模块、格式、Go 和 MyGo 静态检查、乱序全量测试、竞态检查、恢复中断和容量不足测试通过。与 v0.13.1 在六个时区互读满容量 SQLite 数据与逻辑备份 |
+| 原生应用 | 临时用户目录检查首启、重复实例、退出和重新启动。macOS 另检查过期清理、较新版本和不可读数据库。异常库原始字节保留 |
+| macOS 包 | ARM64 和通用 DMG 均只读挂载并启动映像内应用。通用 ZIP 解包后复核可执行文件、图标、版本、架构和 ad-hoc 签名 |
+| Windows 包 | 原生测试通过。校验 PE 架构和运行时依赖，静默安装到临时目录，核对安装前后哈希，移除工具链路径后两次启动，验证主窗口、重复实例、正常退出和卸载 |
+| 满容量存储 | 两端各 6 分钟。初始 10,000 条观测、100 个归档会话。各写入 73 次、检查 7 次、恢复 2 次，轮换三种格式的明细与纯统计导出。任务队列峰值均为 2 / 32 |
+| 合并校验清单 | Ubuntu 作业只读取同一次运行的安装包，核对平台文件清单，重新计算四个二进制文件的 SHA-256 并校验合并结果。PR 跳过发布上传 |
+
+采集通用 DMG 和 Windows 已安装进程启动稳定后的短时空闲样本。macOS 在 32.04 秒内累计消耗 0.070 秒 CPU，RSS 从 88.3 MiB 到 85.9 MiB。Windows 在 32.01 秒内测得 CPU 时间增量为 0.000 秒，工作集两次均为 62.3 MiB。小于采样精度的消耗可能未被记录。两平台的内存统计口径不同。这些数据只描述当次空闲窗口，不能推断所有硬件上的表现或长期内存变化。
+
+### 发布复核
+
+1. 将 PR 转为待审，确认 macOS、竞态、Windows 和组包检查全部成功。草稿 PR 只运行 macOS 基础回归。单独验证 Windows 时保留 `verify_only` 默认值。
+2. 合并后核对提交树、`mygo.json` 和 `internal/buildinfo/version.go`。只有得到发布授权后才创建版本标签和空的 Release 草稿。
+3. 从版本标签手动运行 `Desktop regression`，按需勾选 `attach_to_draft`。通过全部回归后才会检查标签与提交、草稿状态和资产数量。仅向同名空草稿上传，上传后逐项核对 GitHub 返回的文件摘要。
+4. 复核四个安装包、`SHA256SUMS.txt` 和版本说明后单独发布。构建作业不会自动发布草稿。
+
+系统文件选择器的人工操作、首次下载后的 Gatekeeper 或 SmartScreen 提示、物理 Intel Mac、非 CI 系统版本和真实网络条件不在本轮自动验收范围内。未用用户数据库、个人目标或公网服务进行诊断回归。
 
 ## P13 本地验证
 

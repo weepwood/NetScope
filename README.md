@@ -4,16 +4,25 @@
 
 本地优先的原生网络诊断工作台。MyGo v0.11.1 / Go 1.27.3+，原生 UI，不依赖 Electron 或浏览器运行时。
 
-已发布的 [**v0.13.1**](https://github.com/weepwood/NetScope/releases/tag/v0.13.1) 提供 macOS Universal、macOS ARM64 和 Windows x64 安装包。下文的 [P13 本地改进](docs/P13.md) 尚未发布，旧安装包不含这些改动。
+## 下载 [v0.14.0](https://github.com/weepwood/NetScope/releases/tag/v0.14.0)
 
-- [macOS Universal DMG](https://github.com/weepwood/NetScope/releases/download/v0.13.1/NetScope-0.13.1-macOS-universal.dmg)
-- [macOS ARM64 DMG](https://github.com/weepwood/NetScope/releases/download/v0.13.1/NetScope-0.13.1-macOS-arm64.dmg)
-- [Windows x64 安装程序](https://github.com/weepwood/NetScope/releases/download/v0.13.1/netscope-setup-0.13.1-amd64.exe)
+| 系统 | 安装包 |
+| --- | --- |
+| macOS 12 及以上，Apple 芯片 | [ARM64 DMG](https://github.com/weepwood/NetScope/releases/download/v0.14.0/NetScope-0.14.0-macOS-arm64.dmg) |
+| macOS 12 及以上，Intel 或 Apple 芯片 | [通用 DMG](https://github.com/weepwood/NetScope/releases/download/v0.14.0/NetScope-0.14.0-macOS-universal.dmg) · [通用 ZIP](https://github.com/weepwood/NetScope/releases/download/v0.14.0/NetScope-0.14.0-macOS-universal.zip) |
+| Windows x64 | [当前用户安装程序](https://github.com/weepwood/NetScope/releases/download/v0.14.0/netscope-setup-0.14.0-amd64.exe) |
 
-- macOS 不使用 Apple Developer ID 签名、不进行公证；App 仅保留无身份的 ad-hoc 签名。Gatekeeper 可能提示无法验证开发者。
-- Windows 安装程序未进行 Authenticode 签名，SmartScreen 可能显示未知发布者提示。下载后请先校验 Release 中的 SHA-256。
-- **Windows 验证说明**　[v0.13.1 构建日志](https://github.com/weepwood/NetScope/actions/runs/47392551911) 中有 11 项测试失败，旧流程仍继续上传安装包。修订后的流程默认只验证，具体情况见 [验收记录](docs/QA.md#windows-发布流程复查与本地修正)。
-- 安装包、平台差异与限制见 [v0.13.1 发布记录](docs/RELEASE-v0.13.1.md)；图标与视觉规范见 [品牌规范](docs/BRAND.md)。
+升级前请在“设置”创建备份并另存。安装前核对 [SHA-256 清单](https://github.com/weepwood/NetScope/releases/download/v0.14.0/SHA256SUMS.txt)。macOS 仅有 ad-hoc 签名，未经 Apple Developer ID 签名和公证。Windows 未使用 Authenticode 签名。系统可能提示无法验证开发者。详见 [升级与校验](docs/RELEASE-v0.14.0.md)。
+
+![NetScope 中文首页，使用离线示例目标 example.test](docs/images/workspace-zh.png)
+
+## 快速上手
+
+1. 在“连接诊断”输入获授权的主机或网址，点击“开始诊断”。查看 DNS、TCP、TLS、HTTP 各阶段的结果和耗时。输入改动后，上一份报告会保留原目标并显示提醒。
+2. 用 **⌘K** 或 **Ctrl+K** 搜索工具，也可以输入“备份”“导出”“预设”等操作词。按 **F1** 查看快捷键。长报告用 **F4** 在输入区和结果之间跳转。
+3. 按 **F6** 回看历史，按 **F7** 打开监控，按 **F8** 管理本地数据。输入框占用焦点时，可以直接点击侧栏或标题栏按钮。
+
+更多用法见 [工作台操作指南](docs/P14.md)、[本地数据与恢复](docs/P13.md)、[跨平台验收](docs/QA.md) 和 [品牌规范](docs/BRAND.md)。
 
 ## 开发
 
@@ -30,7 +39,14 @@ go build -o netscope .
 
 从源码启动也会使用系统配置目录里的本地数据，启动时会执行保留策略。macOS 上可运行 `python3 scripts/test-macos-app.py`，在独立临时目录验证真实窗口、单实例、重启和数据库异常处理。其余检查命令见 [P13 验证方法](docs/P13.md#如何复验)。
 
-## P13 本地数据与历史回看（未发布）
+## P14 桌面交互与稳定性
+
+- 小窗口显示紧凑导航，可前进、后退，切换工具后继续阅读。跨页任务完成时可直接回到结果，取消请求以实际结束状态为准。
+- 搜索和编辑已保存目标、暂停的监控。修改设置前可核对未应用更改。会话归档失败时可重试保存，无需重复诊断。
+- 单独删除记录或勾选本页多条。外部 JSON 备份先校验并导入副本，预览和恢复分开确认。
+- 按运行状态和维护时间调度窗口刷新。双平台回归覆盖原生窗口、存储故障、安装包和校验清单。
+
+## P13 本地数据与历史回看
 
 - 按 **F6** 筛选历史，选择当前页、最近 1,000 条或全部匹配项。需要分享数量时，可只导出各工具的状态统计。
 - 从历史详情定位关联观测，跨页选择 A/B。组合诊断的已保存会话可搜索、分页、查看及单独删除。
@@ -140,13 +156,13 @@ P9 还增加了 DNS Inspector 的 DoH/DoT 与地址集合对照、Connectivity �
 - QUIC/HTTP3、DoQ 加密 DNS；正常证书验证，无自动降级；DNS AD 只表示解析器声明。
 - TCP Hold 主动 Echo（仅授权回显端点）；组合诊断支持选择阶段和采样规模。
 - SQLite schema v4 / 逻辑备份 v4；支持旧备份，回退须使用升级前独立数据副本。
-- 详见 [P10](docs/P10.md)。真正持续并发 MTR、独立 DNSSEC 验证、实网多跳和跨平台验收仍待推进。
+- 详见 [P10](docs/P10.md)。DNSSEC 的后续范围见 P11 和 P12。跨平台回归记录见 [验收记录](docs/QA.md)。
 
 ## P11 专业诊断准确性与可靠性
 
 - QUIC 连接统计快照、DNSSEC DO 证据与有界 TTL 多轮观测、DNS CNAME 链严格校验。
 - 归档计划复用（重新授权）、受控 HTTP/3 停顿和 TCP 重置验收、QUIC 重复连接资源检查。
-- 详见 [P11](docs/P11.md)。独立 DNSSEC 验证、完整多跳与长时测试仍待完成；数据 schema 保持 v4。
+- 详见 [P11](docs/P11.md)。数据结构保持 v4。长时间存储回归见 [P13 耐久测试](docs/QA.md#存储耐久测试)。
 
 ## P12 深度工程审查
 
