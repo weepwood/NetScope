@@ -4,7 +4,7 @@
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
-$yaml = Get-Content (Join-Path $root '.github/workflows/windows-release.yml') -Raw
+$yaml = Get-Content (Join-Path $root '.github/workflows/windows-installer.yml') -Raw
 $blocks = [regex]::Matches($yaml, '(?ms)^        run: \|\r?\n(.*?)(?=^      - name:|\z)')
 if ($blocks.Count -ne 2) { throw 'Expected build and upload PowerShell blocks' }
 $build = [scriptblock]::Create($blocks[0].Groups[1].Value)
