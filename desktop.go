@@ -56,13 +56,14 @@ func (p desktopProfile) release() {
 
 type desktop struct {
 	desktopProfile
-	window          *mygo.Window
-	directory       func() (string, error)
-	quit, stopPulse func()
-	retry           <-chan desktopProfile
-	retried         bool
-	done            chan struct{}
-	closed          bool
+	window                   *mygo.Window
+	directory                func() (string, error)
+	quit, stopPulse          func()
+	retry                    <-chan desktopProfile
+	retried                  bool
+	done                     chan struct{}
+	closed                   bool
+	exitReview, exitApproved bool
 }
 
 func newDesktop(directory func() (string, error), quit func()) *desktop {
@@ -127,6 +128,10 @@ func (d *desktop) view(c *ui.Context) {
 	default:
 	}
 	if d.state != nil {
+		if d.exitReview {
+			d.exitView(c)
+			return
+		}
 		d.state.view(c)
 		return
 	}

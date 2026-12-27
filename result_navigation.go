@@ -80,6 +80,11 @@ func (a *workspace) openActivity(page int, result bool) {
 		a.settings.scroll.Y = 0
 	case sessionPage:
 		s := &a.sessions
+		if s.tab != 0 {
+			s.tab = 0
+			s.archive.discard()
+			s.resetReport()
+		}
 		s.scroll.Y = 0
 		s.jumpToEvidence = result && s.current != nil && s.failedSave == nil
 	case 0, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13:

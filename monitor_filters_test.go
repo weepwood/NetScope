@@ -23,6 +23,10 @@ func TestMonitorScopesAndActivityReveal(t *testing.T) {
 		3: {State: "OK", Anomaly: "Slow response"},
 		4: {State: "Canceled"},
 	}
+	for id, record := range l.latest {
+		record.At = time.Date(2026, 12, 22, 15, 45, int(id), 0, time.Local)
+		l.latest[id] = record
+	}
 	l.scheduler.Resume(l.tasks[6], time.Now().Add(24*time.Hour))
 	defer l.scheduler.PauseAll()
 	tt := ui.NewTester(a.view, 800, 560)

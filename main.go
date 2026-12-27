@@ -301,6 +301,7 @@ func main() {
 		app.SetMenu(mygo.NewMenu([]*mygo.MenuItem{{Role: mygo.RoleAppMenu}, {Role: mygo.RoleEditMenu}, {Role: mygo.RoleWindowMenu}}))
 		desktop.window = mygo.NewWindow(mygo.WindowOptions{Title: "NetScope", Width: 1050, Height: 720, MinWidth: 800, MinHeight: 560, Content: ui.View(desktop.view)})
 		desktop.start()
+		desktop.window.OnClose(desktop.requestClose)
 		desktop.window.OnClosed(func() { desktop.close(); app.Quit() })
 	})
 	app.OnQuit(desktop.close)

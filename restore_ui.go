@@ -6,6 +6,11 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func (a *workspace) sessionReadyForRestore() bool {
+	s := &a.sessions
+	return !s.unsaved() || (s.current.ID != "" && s.current.ID == a.settings.discardSessionID)
+}
+
 func (a *workspace) restoreDialog(c *ui.Context) {
 	s := &a.settings
 	p := s.preview
@@ -57,12 +62,22 @@ func (a *workspace) restoreDialog(c *ui.Context) {
 				ui.Textf(c, a.tr("Expired items removed · Observations %d · Sessions %d"), p.Expired.Records, p.Expired.Sessions).FontSize(12).TextColor(t.Warning)
 			}
 			ui.Text(c, a.tr("A safety backup will be created before replacing local data and preferences.")).FontSize(12).TextColor(t.TextMuted)
+			if a.sessions.unsaved() {
+				ui.Text(c, a.tr("The unsaved session report is not in the safety backup.")).FontSize(12).Bold().TextColor(t.Warning)
+				discard := a.sessionReadyForRestore()
+				if ui.Checkbox(c.Key("restore-discard-report"), &discard, a.tr("Discard this report when restoring")).Changed() {
+					s.discardSessionID = ""
+					if discard {
+						s.discardSessionID = a.sessions.current.ID
+					}
+				}
+			}
 			ui.Row(c).Gap(8).Children(func() {
 				ui.Spacer(c)
 				if ui.Button(c, a.tr("Cancel")).Clicked() {
 					s.resetRestore()
 				}
-				if ui.Button(c, a.tr("Confirm restore")).TextColor(t.Danger).Disabled(a.storageLocked()).Clicked() {
+				if ui.Button(c, a.tr("Confirm restore")).TextColor(t.Danger).Disabled(a.storageLocked() || !a.sessionReadyForRestore()).Clicked() {
 					a.restoreSelected()
 				}
 			})

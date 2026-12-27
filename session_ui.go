@@ -37,7 +37,7 @@ type sessionState struct {
 	current                            *session.Session
 	failedSave                         *session.Session
 	discard                            *session.Session
-	memoryOnly, edited                 bool
+	memoryOnly, edited, saving         bool
 	scroll                             ui.ScrollState
 	jumpToEvidence                     bool
 	notice                             string
@@ -58,9 +58,14 @@ func (s *sessionState) saveFailed() bool {
 	return s.current != nil && s.current == s.failedSave
 }
 
+func (s *sessionState) unsaved() bool {
+	return s.current != nil && (s.memoryOnly || s.saveFailed())
+}
+
 func (s *sessionState) forgetCurrent() {
 	s.current, s.failedSave, s.discard = nil, nil, nil
 	s.memoryOnly, s.edited, s.jumpToEvidence = false, false, false
+	s.saving = false
 	s.notice, s.scroll.Y = "", 0
 	if s.archive.detail == nil {
 		s.resetReport()
@@ -73,7 +78,7 @@ func (a *workspace) closeCurrentSession() {
 		return
 	}
 	s.revoke()
-	if s.memoryOnly || s.saveFailed() {
+	if s.unsaved() {
 		s.discard = s.current
 		return
 	}
@@ -174,6 +179,7 @@ func (a *workspace) queueSessionSave() {
 	s := &a.sessions
 	current := s.current
 	result := *current
+	s.saving = true
 	s.notice = "Saving session…"
 	s.failedSave = nil
 	job := journalJob{kind: "save session", write: true, run: func(ctx context.Context, store *journal.Store) (any, error) {
@@ -189,6 +195,7 @@ func (a *workspace) queueSessionSave() {
 		if s.current != current {
 			return
 		}
+		s.saving = false
 		switch {
 		case err != nil:
 			s.notice = "Session not saved"
@@ -329,6 +336,9 @@ func (a *workspace) sessionView(c *ui.Context) {
 			}
 			ui.Text(c, a.tr("Sequential: connection → optional TCP → optional route → optional HTTP/SSE/HTTP3. Up to 180 s; protocol uses system address selection.")).FontSize(11).TextColor(t.TextMuted)
 			ui.Text(c, a.tr("Only authorized targets. No redirect, upload, query or payload retention. Routes: 10 hops × 3; protocol: 1 MiB per route.")).FontSize(11).TextColor(t.TextMuted)
+			if s.unsaved() && !s.saving && !s.saveFailed() {
+				ui.Text(c, a.tr("Starting another session replaces the report in memory.")).FontSize(12).TextColor(t.Warning)
+			}
 			ui.Row(c).Gap(8).Wrap().Children(func() {
 				if !s.busy {
 					if ui.Checkbox(c.Key("session-confirm"), &s.authorized, a.tr("I authorize this exact session plan")).Disabled(locked || s.saveFailed()).Changed() {

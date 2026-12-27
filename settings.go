@@ -27,6 +27,7 @@ type settingsState struct {
 	selected                              string
 	confirm                               bool
 	confirmName                           string
+	discardSessionID                      string
 	preview                               journal.BackupPreview
 	check                                 journal.StorageCheck
 	showCheck                             bool
@@ -36,6 +37,7 @@ type settingsState struct {
 func (s *settingsState) resetRestore() {
 	s.confirm = false
 	s.confirmName = ""
+	s.discardSessionID = ""
 	s.preview = journal.BackupPreview{}
 }
 
@@ -315,6 +317,9 @@ func (a *workspace) restoreSelected() {
 	if s.confirmName == "" || s.confirmName != s.selected || s.confirmName != s.preview.Name || a.page != 14 {
 		s.resetRestore()
 		s.notice = "Backup selection changed; confirm again"
+		return
+	}
+	if !a.sessionReadyForRestore() {
 		return
 	}
 	a.startRestore(s.preview)
