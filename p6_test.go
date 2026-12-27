@@ -174,10 +174,18 @@ func TestP6PageMatrix(t *testing.T) {
 				}
 				if lang == 1 {
 					captureAdvanced(t, tt, fmt.Sprintf("p6-page-%02d-dark-%t", page, dark))
+					if !dark {
+						captureAdvanced(t, tt, fmt.Sprintf("p15-%02d-wide", page))
+					}
 				}
 				tt.SetSize(800, 560)
 				if !tt.HasText(a.tr(p.title)) {
 					t.Fatalf("narrow page %d lang %d dark %t", page, lang, dark)
+				}
+				if lang == 1 && !dark {
+					captureAdvanced(t, tt, fmt.Sprintf("p15-%02d-zh", page))
+				} else if lang == 0 && dark {
+					captureAdvanced(t, tt, fmt.Sprintf("p15-%02d-en", page))
 				}
 			}
 		}
