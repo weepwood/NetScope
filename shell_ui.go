@@ -30,7 +30,12 @@ func (a *workspace) sidebar(c *ui.Context) {
 				ui.Text(c, subtitle).FontSize(10).TextColor(t.TextMuted).SingleLine()
 			})
 		})
-		if ui.Button(c.Key("open-command"), a.tr("Quick navigation")+"  ·  "+shortcutLabel()).Tooltip(a.tr("Search and open a tool")).Clicked() {
+		quick := ui.Button(c.Key("open-command"), "").Label(a.tr("Quick navigation")).Padding(7, 10).Gap(4).Tooltip(a.tr("Search and open a tool"))
+		quick.Children(func() {
+			ui.Text(c, a.tr("Quick navigation")).FontSize(12).Grow(1).MinWidth(0).SingleLine()
+			ui.Text(c, shortcutLabel()).FontSize(11).TextColor(t.TextMuted).SingleLine().Shrink(0)
+		})
+		if quick.Clicked() {
 			a.openCommands()
 		}
 		ui.Divider(c)
