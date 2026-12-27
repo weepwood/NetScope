@@ -7,6 +7,33 @@ import (
 	"netscope/internal/journal"
 )
 
+func TestSettingsReminderAndPrivacyDestination(t *testing.T) {
+	a, _ := backupWorkspace(t)
+	a.prefs = journal.DefaultPreferences()
+	a.prefs.Language = 0
+	a.applyPreferences()
+	a.settings.initialized = true
+	a.settings.draft = a.prefs
+	a.settings.draft.SaveHistory = !a.prefs.SaveHistory
+	a.navigate(0)
+	tt := ui.NewTester(a.view, 800, 560)
+	if err := tt.Click("Unsaved settings"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	tt.Frame()
+	if a.page != 14 || a.settings.scroll.Y <= 0 || a.settings.jumpToPrivacy || !a.settingsChanged() {
+		t.Fatal("reminder did not return to pending settings")
+	}
+	if err := tt.Click("Discard changes"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	a.navigate(0)
+	tt.Frame()
+	if a.settingsChanged() || tt.HasText("Unsaved settings") || a.anyBusy() {
+		t.Fatal("stale reminder", tt.Texts())
+	}
+}
+
 func TestAppearanceChangePreservesToolInputs(t *testing.T) {
 	a := libraryWorkspace(t)
 	a.prefs = journal.DefaultPreferences()

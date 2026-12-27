@@ -14,6 +14,7 @@ import (
 type settingsState struct {
 	scroll                                ui.ScrollState
 	jumpToBackup                          bool
+	jumpToPrivacy                         bool
 	applyNotice                           string
 	applyFailed                           bool
 	fileResult                            chan fileSelection
@@ -116,6 +117,11 @@ func (a *workspace) settingsChanged() bool {
 	return a.settings.initialized && a.settings.draft != a.prefs
 }
 
+func (a *workspace) openPrivacy() {
+	a.navigate(14)
+	a.settings.jumpToPrivacy, a.settings.jumpToBackup = true, false
+}
+
 func (a *workspace) discardSettings() {
 	s := &a.settings
 	if s.saving {
@@ -183,6 +189,7 @@ func (a *workspace) settingsView(c *ui.Context) {
 		a.refreshBackups()
 	}
 	locked := a.anyBusy() || a.library.scheduler.EnabledCount() > 0 || s.fileResult != nil
+	before := s.draft
 	ui.Scroll(c.Key("settings-scroll")).TrackScroll(&s.scroll).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
 		ui.Column(c).Padding(12).Gap(8).Background(t.Surface).Border(1, t.Border).Radius(cardRadius).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -210,7 +217,11 @@ func (a *workspace) settingsView(c *ui.Context) {
 				ui.Segmented(c.Key("default-deadline"), &s.draft.Deadline, "10 s", "20 s", "60 s").Disabled(locked)
 			})
 			ui.Divider(c)
-			ui.Text(c, a.tr("Privacy")).FontSize(16).Bold()
+			privacy := ui.Text(c, a.tr("Privacy")).FontSize(16).Bold()
+			if s.jumpToPrivacy {
+				privacy.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollStart})
+				s.jumpToPrivacy = false
+			}
 			ui.Checkbox(c.Key("history-enabled"), &s.draft.SaveHistory, a.tr("Save diagnostic history")).Disabled(locked)
 			if a.library.store == nil {
 				ui.Text(c, a.tr("Only temporary connection reports can be kept until the database reopens or the app closes.")).FontSize(11).TextColor(t.TextMuted)
@@ -221,6 +232,9 @@ func (a *workspace) settingsView(c *ui.Context) {
 				a.pauseMonitorsHint(c)
 			} else if locked && !s.saving && s.fileResult == nil {
 				ui.Text(c, a.tr("Pause monitors and finish active tasks before changing settings.")).FontSize(11).TextColor(t.TextMuted)
+			}
+			if s.draft != before {
+				s.applyNotice, s.applyFailed = "", false
 			}
 			changed := a.settingsChanged()
 			if s.applyFailed {

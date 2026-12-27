@@ -50,6 +50,7 @@ func TestPickReviewCancelAndRemoveHistory(t *testing.T) {
 	}
 	tt.Frame()
 	click("Details")
+	captureAdvanced(t, tt, "p15-history-details")
 	click("Remove…")
 	if !tt.HasText("Remove 1 · Keep 62") {
 		t.Fatal(tt.Texts())

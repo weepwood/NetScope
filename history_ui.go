@@ -33,8 +33,7 @@ func (a *workspace) historyEmpty(c *ui.Context) {
 			ui.Text(c, a.tr("New observations are not being saved. Existing records are still available.")).FontSize(12).TextColor(t.TextMuted)
 			ui.Row(c).Children(func() {
 				if ui.Button(c, a.tr("Open settings")).Clicked() {
-					a.navigate(14)
-					a.settings.scroll.Y = 0
+					a.openPrivacy()
 				}
 			})
 		default:

@@ -203,7 +203,16 @@ func (a *workspace) statusBar(c *ui.Context) {
 			if a.page == 14 {
 				ui.Text(c, a.tr("History storage error")).FontSize(10).TextColor(t.Danger).Tooltip(a.library.problem)
 			} else if ui.Button(c.Key("open-storage-error"), a.tr("History storage error")).TextColor(t.Danger).Tooltip(a.tr("Open settings")).Clicked() {
-				a.navigate(14)
+				if a.library.problem == "Session not saved" && a.sessions.saveFailed() {
+					a.openActivity(sessionPage, false)
+				} else {
+					a.navigate(14)
+					a.settings.jumpToBackup = true
+				}
+			}
+		} else if a.page != 14 && a.settingsChanged() && !a.settings.saving {
+			if ui.Button(c.Key("pending-settings"), a.tr("Unsaved settings")).TextColor(t.Warning).Tooltip(a.tr("Review unapplied preferences")).Clicked() {
+				a.openPrivacy()
 			}
 		} else if a.library.historyDisabled {
 			ui.Text(c, a.tr("History off")).FontSize(10).TextColor(t.TextMuted)

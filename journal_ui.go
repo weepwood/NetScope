@@ -524,8 +524,7 @@ func (a *workspace) monitorView(c *ui.Context) {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, a.tr("Monitoring is disabled while history saving is off.")).FontSize(12).TextColor(t.Warning).Grow(1).MinWidth(0)
 				if ui.Button(c, a.tr("Open settings")).Clicked() {
-					a.navigate(14)
-					a.settings.scroll.Y = 0
+					a.openPrivacy()
 				}
 			})
 		}
@@ -896,12 +895,16 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 				}
 				if l.selectedRecord == r.ID {
 					a.detailPanel(c, fmt.Sprintf("record-detail-%d", r.ID), func() {
-						ui.Text(c, a.tr("Observation details")).FontSize(13).Bold()
+						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, a.tr("Observation details")).FontSize(13).Bold().Grow(1)
+							if l.removal.ids == nil && ui.Button(c, a.tr("Remove…")).TextColor(t.Danger).Disabled(!a.mayRemoveHistory()).Clicked() {
+								a.reviewRemoval(r.ID)
+							}
+						})
 						ui.Text(c, r.Target).FontSize(12)
 						ui.Text(c, a.observationStamp(r, "2006-01-02 15:04:05 MST")).FontSize(11).TextColor(t.TextMuted)
 						a.recordFacts(c, r)
-						ui.Text(c, r.Note).FontSize(11).TextColor(t.TextMuted)
-						ui.Row(c).Gap(8).Wrap().Children(func() {
+						ui.Row(c).Gap(6).Wrap().Children(func() {
 							if ui.Button(c, a.tr("Copy summary")).Clicked() {
 								a.copyText(c, recordSummary(r))
 							}
@@ -920,10 +923,10 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 							if ui.Button(c, a.tr("Copy target")).Clicked() {
 								a.copyText(c, r.Target)
 							}
-							if l.removal.ids == nil && ui.Button(c, a.tr("Remove…")).TextColor(t.Danger).Disabled(!a.mayRemoveHistory()).Clicked() {
-								a.reviewRemoval(r.ID)
-							}
 						})
+						if r.Note != "" {
+							ui.Text(c, r.Note).FontSize(11).TextColor(t.TextMuted)
+						}
 					})
 				}
 			})

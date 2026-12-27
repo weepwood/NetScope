@@ -55,6 +55,7 @@ func (a *workspace) changePage(page int) {
 		a.cancelStorage()
 	}
 	a.settings.resetRestore()
+	a.settings.jumpToPrivacy, a.settings.jumpToBackup = false, false
 	a.settings.fileResult = nil
 	a.settings.showCheck = false
 	a.settings.picker = backupPicker{}
