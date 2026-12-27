@@ -24,6 +24,8 @@ type reusableTarget struct{ origin, host, port string }
 func (a *workspace) setDirectTarget(t reusableTarget, page, deadline int) {
 	switch page {
 	case 0:
+		a.diagnosticInputsChanged()
+		a.diagnosticScroll.Y = 0
 		a.target = t.origin
 	case 3:
 		a.tools.host, a.tools.port = t.host, t.port

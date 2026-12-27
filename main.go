@@ -13,31 +13,33 @@ import (
 )
 
 type workspace struct {
-	target, message string
-	dataDir         string
-	family, page    int
-	running         bool
-	canceling       bool
-	lastTask        taskReceipt
-	cancel          context.CancelFunc
-	done            chan diagnostic.Report
-	report          *diagnostic.Report
-	history         []diagnostic.Report
-	tools           toolState
-	advanced        advancedState
-	library         libraryState
-	network         networkState
-	prefs           journal.Preferences
-	closing         bool
-	nativePulse     bool
-	settings        settingsState
-	storage         storageJob
-	commands        commandState
-	trail           pageTrail
-	shortcutsOpen   bool
-	editor          *definitionEditor
-	analysis        analysisState
-	sessions        sessionState
+	target, message  string
+	dataDir          string
+	family, page     int
+	running          bool
+	canceling        bool
+	lastTask         taskReceipt
+	cancel           context.CancelFunc
+	done             chan diagnostic.Report
+	report           *diagnostic.Report
+	reportNote       string
+	diagnosticScroll ui.ScrollState
+	history          []diagnostic.Report
+	tools            toolState
+	advanced         advancedState
+	library          libraryState
+	network          networkState
+	prefs            journal.Preferences
+	closing          bool
+	nativePulse      bool
+	settings         settingsState
+	storage          storageJob
+	commands         commandState
+	trail            pageTrail
+	shortcutsOpen    bool
+	editor           *definitionEditor
+	analysis         analysisState
+	sessions         sessionState
 }
 
 func (a *workspace) start() {
@@ -55,6 +57,8 @@ func (a *workspace) start() {
 	a.running = true
 	a.canceling = false
 	a.report = nil
+	a.reportNote = ""
+	a.diagnosticScroll.Y = 0
 	a.message = ""
 	family := []diagnostic.Family{diagnostic.Auto, diagnostic.IPv4, diagnostic.IPv6}[a.family]
 	ch := a.done
@@ -167,11 +171,15 @@ func (a *workspace) view(c *ui.Context) {
 }
 func (a *workspace) diagnostics(c *ui.Context) {
 	t := c.Theme()
-	ui.Scroll(c.Key("diagnostics-scroll")).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
+	ui.Scroll(c.Key("diagnostics-scroll")).TrackScroll(&a.diagnosticScroll).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
 		ui.Column(c).Padding(16).Gap(12).Radius(10).Background(t.Surface).Border(1, t.Border).Children(func() {
 			ui.Text(c, a.tr("TARGET")).FontSize(11).Bold().TextColor(t.TextMuted)
 			ui.Row(c).Gap(10).Children(func() {
-				submit := ui.TextInput(c.Key("target"), &a.target).Label(a.tr("Target URL")).Placeholder(a.tr("example.com or https://host:443")).MaxLength(4096).Grow(1).Disabled(a.anyBusy()).Submitted()
+				input := ui.TextInput(c.Key("target"), &a.target).Label(a.tr("Target URL")).Placeholder(a.tr("example.com or https://host:443")).MaxLength(4096).Grow(1).MinWidth(0).Disabled(a.anyBusy())
+				if input.Changed() {
+					a.diagnosticInputsChanged()
+				}
+				submit := input.Submitted()
 				if a.running {
 					if ui.Button(c.Key("cancel"), a.tr("Cancel")).Disabled(a.canceling).Clicked() {
 						a.cancelDiagnostic()
@@ -185,12 +193,14 @@ func (a *workspace) diagnostics(c *ui.Context) {
 			})
 			ui.Row(c).Gap(12).Children(func() {
 				ui.Text(c, a.tr("Address family")).FontSize(12).TextColor(t.TextMuted)
-				ui.Segmented(c.Key("family"), &a.family, a.tr("Auto"), a.tr("IPv4"), a.tr("IPv6")).Label(a.tr("Address family")).Disabled(a.anyBusy())
+				if ui.Segmented(c.Key("family"), &a.family, a.tr("Auto"), a.tr("IPv4"), a.tr("IPv6")).Label(a.tr("Address family")).Disabled(a.anyBusy()).Changed() {
+					a.diagnosticInputsChanged()
+				}
 				ui.Spacer(c)
 				ui.Text(c, a.tr("15 s timeout")).FontSize(11).TextColor(t.TextMuted)
 			})
 			if a.message != "" {
-				ui.Text(c, a.tr(a.message)).FontSize(12).TextColor(t.TextMuted)
+				ui.Text(c, a.tr(a.message)).FontSize(12).TextColor(t.Danger)
 			}
 		})
 		if a.running {
@@ -199,10 +209,7 @@ func (a *workspace) diagnostics(c *ui.Context) {
 				ui.Text(c, a.tr("Resolving the target, connecting and reading response headers. You can cancel at any time.")).TextColor(t.TextMuted)
 			})
 		} else if a.report == nil {
-			ui.Column(c).Padding(28).Gap(8).Radius(10).Border(1, t.Border).Children(func() {
-				ui.Text(c, a.tr("Ready to diagnose")).FontSize(18).Bold()
-				ui.Text(c, a.tr("Enter a host or URL to measure DNS resolution, TCP connection, TLS handshake and HTTP response headers.")).TextColor(t.TextMuted)
-			})
+			a.diagnosticGuide(c)
 		} else {
 			a.reportView(c, *a.report)
 		}
@@ -210,14 +217,9 @@ func (a *workspace) diagnostics(c *ui.Context) {
 }
 func (a *workspace) reportView(c *ui.Context, r diagnostic.Report) {
 	t := c.Theme()
-	ui.Row(c).Gap(8).Children(func() {
-		ui.Textf(c, a.tr("%s · %s · %s"), r.Target, r.FamilyLabel(), r.Started.Format("15:04:05")).Grow(1).MinWidth(0).FontSize(12).TextColor(t.TextMuted)
-		if ui.Button(c, a.tr("Related evidence")).Clicked() {
-			a.openAnalysis("Diagnostics", r.Target)
-		}
-	})
+	a.reportHeader(c, r)
 	ui.Row(c).Gap(12).Children(func() {
-		values := []string{r.Address, r.Total.Round(time.Millisecond).String(), "—"}
+		values := []string{r.Address, measuredDuration(r.Total), "—"}
 		if r.Address == "" {
 			values[0] = "Not connected"
 		}
@@ -225,9 +227,9 @@ func (a *workspace) reportView(c *ui.Context, r diagnostic.Report) {
 			values[2] = fmt.Sprint(r.StatusCode)
 		}
 		for i, label := range []string{"REMOTE ADDRESS", "TOTAL ELAPSED", "HTTP STATUS"} {
-			ui.Column(c.Key(label)).Grow(1).MinWidth(0).Padding(12).Gap(7).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Children(func() {
+			ui.Column(c.Key(label)).Grow(1).Basis(0).MinWidth(0).Padding(12).Gap(7).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Children(func() {
 				ui.Text(c, a.tr(label)).FontSize(10).Bold().TextColor(t.TextMuted)
-				ui.Text(c, a.tr(values[i])).FontSize(16).Bold().FontFeatures("tnum")
+				ui.Text(c, a.tr(values[i])).FontSize(16).Bold().FontFeatures("tnum").SingleLine().Tooltip(a.tr(values[i]))
 			})
 		}
 	})
@@ -250,11 +252,7 @@ func (a *workspace) reportView(c *ui.Context, r diagnostic.Report) {
 					ui.Text(c, a.tr(s.State)).FontSize(11).Bold().TextColor(color)
 				})
 				ui.Text(c, s.Detail).Grow(1).MinWidth(0).FontSize(12).TextColor(t.TextMuted)
-				duration := "—"
-				if s.State != "Skipped" {
-					duration = s.Duration.Round(time.Microsecond).String()
-				}
-				ui.Text(c, duration).Width(90).FontSize(12).FontFeatures("tnum")
+				a.stageTiming(c, s, r.Total)
 			})
 		}
 	})
@@ -288,11 +286,13 @@ func (a *workspace) historyView(c *ui.Context) {
 			ui.Row(c.Key(fmt.Sprintf("history-%d", i))).Padding(12).Gap(10).Radius(8).Background(t.Surface).Border(1, t.Border).Children(func() {
 				ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
 					ui.Text(c, r.Target).Bold().SingleLine()
-					ui.Textf(c, a.tr("%s · %s · %s"), r.Started.Format("15:04:05"), r.FamilyLabel(), r.Total.Round(time.Millisecond)).FontSize(11).TextColor(t.TextMuted)
+					ui.Textf(c, a.tr("%s · %s · %s"), r.Started.Format("15:04:05"), r.FamilyLabel(), measuredDuration(r.Total)).FontSize(11).TextColor(t.TextMuted)
 				})
 				if ui.Button(c, a.tr("View report")).Disabled(a.running).Clicked() {
 					copy := r
 					a.report = &copy
+					a.reportNote = historicalReport
+					a.diagnosticScroll.Y = 0
 					a.navigate(0)
 				}
 			})

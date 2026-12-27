@@ -296,6 +296,8 @@ func (a *workspace) finishRestore(safety string) {
 	a.analysis = analysisState{}
 	a.sessions = sessionState{}
 	a.report = nil
+	a.reportNote = ""
+	a.diagnosticScroll.Y = 0
 	a.tools.samples = nil
 	a.tools.hold = nil
 	a.tools.records = nil
