@@ -65,11 +65,12 @@ func (a *workspace) collect() {
 		a.report = &r
 		a.library.recordDiagnostic(r)
 		a.message = ""
-		if !a.library.historyDisabled {
+		// The 30-run in-memory list is only used in the no-database view.
+		if a.library.store == nil && !a.library.historyDisabled {
 			a.history = append([]diagnostic.Report{r}, a.history...)
-		}
-		if len(a.history) > 30 {
-			a.history = a.history[:30]
+			if len(a.history) > 30 {
+				a.history = a.history[:30]
+			}
 		}
 	default:
 	}

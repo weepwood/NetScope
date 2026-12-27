@@ -14,8 +14,11 @@ func (a *workspace) navigate(page int) {
 	a.library.retentionOpen = false
 	a.library.resetRetention()
 	a.library.confirmDelete = 0
-	a.network.authorized = false
-	a.tools.holdEchoAuthorized = false
+	a.network.revokeTransfer()
+	a.tools.revokeEcho()
+	if a.page >= 5 && a.page <= 9 {
+		a.advanced.forms[a.page-5].clearSignIn()
+	}
 	a.analysis.remove = 0
 	a.sessions.revoke()
 	a.sessions.remove = ""

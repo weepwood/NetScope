@@ -57,6 +57,11 @@ type networkState struct {
 	labRunning                          bool
 }
 
+func (s *networkState) revokeTransfer() {
+	s.authorized = false
+	s.authorizedConfig = network.TransferConfig{}
+}
+
 func (s *networkState) config() network.TransferConfig {
 	return network.TransferConfig{Mode: []string{"Download", "Upload", "Stability"}[s.mode], Target: s.target, Proxy: s.proxy, Family: []string{"Auto", "IPv4", "IPv6", "Compare"}[s.family], Compare: s.compare, Limit: int64([]int{1, 4, 16}[s.size]) * network.MiB, Seconds: []int{5, 15, 30}[s.seconds]}
 }
@@ -127,7 +132,7 @@ func (s *networkState) start(page int) {
 			s.message[1] = "Confirm that the endpoint permits this transfer"
 			return
 		}
-		s.authorized = false
+		s.revokeTransfer()
 		s.transfers = nil
 		s.points = map[string][]network.Point{}
 		s.labels = nil
@@ -453,7 +458,7 @@ func (a *workspace) transferView(c *ui.Context) {
 			})
 			cfg := s.config()
 			if s.authorized && s.authorizedConfig != cfg {
-				s.authorized = false
+				s.revokeTransfer()
 			}
 			budget := network.Budget(cfg)
 			if budget > 0 {
@@ -472,8 +477,12 @@ func (a *workspace) transferView(c *ui.Context) {
 				ui.Text(c, a.tr("Selected IP family applies to the client-to-proxy hop, not proxy-to-origin.")).FontSize(11).TextColor(t.TextMuted)
 			}
 			ui.Row(c).Gap(8).Wrap().Children(func() {
-				if ui.Checkbox(c.Key("transfer-authorized"), &s.authorized, a.tr("I authorize this endpoint and traffic budget")).Disabled(locked || budget == 0).Changed() && s.authorized {
-					s.authorizedConfig = cfg
+				if ui.Checkbox(c.Key("transfer-authorized"), &s.authorized, a.tr("I authorize this endpoint and traffic budget")).Disabled(locked || budget == 0).Changed() {
+					if s.authorized {
+						s.authorizedConfig = cfg
+					} else {
+						s.revokeTransfer()
+					}
 				}
 				ui.Spacer(c)
 				a.networkActions(c, 12, "Start bounded test")

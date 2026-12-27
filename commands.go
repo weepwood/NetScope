@@ -1,12 +1,13 @@
 package main
 
 import (
-	"github.com/egoist/mygo/ui"
 	"net"
-	"netscope/internal/diagnostic"
-	"netscope/internal/probe"
 	"runtime"
 	"strings"
+
+	"github.com/egoist/mygo/ui"
+	"netscope/internal/diagnostic"
+	"netscope/internal/probe"
 )
 
 type commandState struct {
@@ -16,6 +17,29 @@ type commandState struct {
 	target reusableTarget
 }
 type reusableTarget struct{ origin, host, port string }
+
+// Both presets and quick navigation reuse a direct target. Never carry a
+// previous draft, proxy sign-in, request mode or echo consent to a new host.
+func (a *workspace) setDirectTarget(t reusableTarget, page, deadline int) {
+	switch page {
+	case 0:
+		a.target = t.origin
+	case 3:
+		a.tools.host, a.tools.port = t.host, t.port
+		a.tools.holdEcho = false
+		a.tools.revokeEcho()
+	case 4:
+		a.tools.dnsHost = t.host
+	case 5, 6:
+		target := t.origin
+		if page == 6 {
+			target = net.JoinHostPort(t.host, t.port)
+		}
+		*a.advanced.form(page) = advancedForm{initialized: true, target: target, deadline: deadline}
+	case 11:
+		a.network.routeHost = t.host
+	}
+}
 
 func shortcutLabel() string {
 	if runtime.GOOS == "darwin" {
@@ -91,24 +115,7 @@ func (a *workspace) chooseCommand(page int) {
 	}
 	s := &a.commands
 	if a.canReuse(page) {
-		t := s.target
-		switch page {
-		case 0:
-			a.target = t.origin
-		case 3:
-			a.tools.host = t.host
-			a.tools.port = t.port
-		case 4:
-			if net.ParseIP(t.host) == nil {
-				a.tools.dnsHost = t.host
-			}
-		case 5:
-			a.advanced.form(page).target = t.origin
-		case 6:
-			a.advanced.form(page).target = net.JoinHostPort(t.host, t.port)
-		case 11:
-			a.network.routeHost = t.host
-		}
+		a.setDirectTarget(s.target, page, a.prefs.Deadline)
 	}
 	a.navigate(page)
 	*s = commandState{}

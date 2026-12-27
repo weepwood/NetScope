@@ -21,6 +21,11 @@ func (s *toolState) holdConfig() (probe.HoldConfig, error) {
 	cfg := probe.HoldConfig{Host: s.host, Port: port, Family: []probe.Family{probe.Auto, probe.V4, probe.V6}[s.family], Duration: []time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second}[s.holdSeconds], Echo: s.holdEcho}
 	return cfg, cfg.Validate()
 }
+func (s *toolState) revokeEcho() {
+	s.holdEchoAuthorized = false
+	s.holdEchoConfig = probe.HoldConfig{}
+}
+
 func (s *toolState) startHold() {
 	cfg, e := s.holdConfig()
 	if e != nil {
@@ -31,8 +36,7 @@ func (s *toolState) startHold() {
 		s.message = "Authorize the exact echo endpoint first"
 		return
 	}
-	s.holdEchoAuthorized = false
-	s.holdEchoConfig = probe.HoldConfig{}
+	s.revokeEcho()
 
 	s.hold = nil
 	s.samples = nil

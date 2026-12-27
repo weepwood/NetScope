@@ -204,25 +204,14 @@ func (a *workspace) applyPreset(p journal.TargetPreset, page int) {
 	}
 	switch page {
 	case 0:
-		a.target = t.origin
 		a.family = p.Family
 	case 3:
-		a.tools.holdEchoAuthorized = false
-		a.tools.holdEcho = false
-		a.tools.host = t.host
-		a.tools.port = t.port
 		a.tools.family = p.Family
 	case 5, 6:
-		// Presets represent a direct target, not an implicit authorization to reuse
-		// a proxy, its credentials, or an earlier comparison configuration.
-		f := a.advanced.form(page)
-		*f = advancedForm{initialized: true, target: t.origin, deadline: p.Deadline}
-		if page == 6 {
-			f.target = net.JoinHostPort(t.host, t.port)
-		}
 	default:
 		return
 	}
+	a.setDirectTarget(t, page, p.Deadline)
 	a.navigate(page)
 }
 func (a *workspace) analysisView(c *ui.Context) {

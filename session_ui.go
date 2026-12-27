@@ -51,7 +51,7 @@ func (s *sessionState) config() session.Config {
 func (s *sessionState) revoke() {
 	s.authorized = false
 	s.confirmed = session.Config{}
-	s.password = ""
+	s.user, s.password = "", ""
 }
 func (a *workspace) startSession() {
 	s := &a.sessions
@@ -236,14 +236,15 @@ func (a *workspace) sessionView(c *ui.Context) {
 				if ui.Checkbox(c.Key("session-http3"), &s.http3, a.tr("HTTP/3 only (QUIC)")).Disabled(locked).Changed() && s.http3 {
 					s.stream = false
 					s.proxy = ""
-					s.user = ""
-					s.password = ""
+					s.revoke()
 				}
 			})
 			if s.route && !nativeRouteAvailable {
 				ui.Text(c, a.tr("Native ICMP routes are unavailable on Windows.")).FontSize(11).TextColor(t.TextMuted)
 			}
-			ui.TextInput(c.Key("session-proxy"), &s.proxy).Label(a.tr("Optional proxy")).Placeholder("http://localhost:8080").MaxLength(512).Disabled(locked || s.http3)
+			if ui.TextInput(c.Key("session-proxy"), &s.proxy).Label(a.tr("Optional proxy")).Placeholder("http://localhost:8080").MaxLength(512).Disabled(locked || s.http3).Changed() {
+				s.revoke()
+			}
 			if s.proxy != "" {
 				ui.Row(c).Gap(8).Children(func() {
 					ui.TextInput(c.Key("session-user"), &s.user).Label(a.tr("Username")).Placeholder(a.tr("Username")).Grow(1).MaxLength(255).Disabled(locked)
@@ -747,8 +748,6 @@ func (a *workspace) reuseSessionPlan(p session.Plan) {
 	s.revoke()
 	s.target = p.Origin
 	s.proxy = p.ProxyOrigin
-	s.user = ""
-	s.password = ""
 	s.family = 0
 	if p.Family == "IPv4" {
 		s.family = 1

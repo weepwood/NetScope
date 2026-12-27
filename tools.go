@@ -242,7 +242,7 @@ func (a *workspace) connectivity(c *ui.Context) {
 		ui.Column(c).Background(t.Surface).Radius(10).Border(1, t.Border).Padding(14).Gap(10).Children(func() {
 			ui.Row(c).Gap(10).Children(func() {
 				if ui.Segmented(c.Key("kind"), &s.mode, a.tr("TCP Ping"), a.tr("ICMP Ping"), a.tr("TCP Hold")).Label(a.tr("Probe type")).Disabled(locked).Changed() {
-					s.holdEchoAuthorized = false
+					s.revokeEcho()
 				}
 				ui.Spacer(c)
 				if s.mode != 2 {
@@ -286,15 +286,19 @@ func (a *workspace) connectivity(c *ui.Context) {
 			})
 			if s.mode == 2 {
 				if ui.Checkbox(c.Key("hold-echo"), &s.holdEcho, a.tr("Active binary echo (authorized echo service only)")).Disabled(locked).Changed() {
-					s.holdEchoAuthorized = false
+					s.revokeEcho()
 				}
 				if s.holdEcho {
 					cfg, _ := s.holdConfig()
 					if s.holdEchoAuthorized && s.holdEchoConfig != cfg {
-						s.holdEchoAuthorized = false
+						s.revokeEcho()
 					}
 					if ui.Checkbox(c.Key("hold-echo-authorize"), &s.holdEchoAuthorized, a.tr("I authorize this exact echo endpoint")).Disabled(locked).Changed() {
-						s.holdEchoConfig = cfg
+						if s.holdEchoAuthorized {
+							s.holdEchoConfig = cfg
+						} else {
+							s.revokeEcho()
+						}
 					}
 					ui.Text(c, a.tr("16 bytes per challenge · at most 60 · 2 s response deadline · no reconnect.")).FontSize(11).TextColor(t.TextMuted)
 				} else {

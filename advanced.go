@@ -17,6 +17,11 @@ type advancedForm struct {
 	http3                                  bool
 	deadline                               int
 }
+
+func (f *advancedForm) clearSignIn() {
+	f.user, f.password = "", ""
+}
+
 type liveEvent struct {
 	route string
 	event protocol.Event
@@ -95,8 +100,7 @@ func (s *advancedState) start(page int) {
 		v.message = err.Error()
 		return
 	}
-	// Do not keep passwords or user-entered message payload after launching the job.
-	f.password = ""
+	f.clearSignIn()
 	f.message = ""
 	prev := v.reports
 	*v = advancedResult{}
@@ -183,20 +187,23 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 			}
 			ui.Text(c, a.tr(label)).FontSize(11).Bold().TextColor(t.TextMuted)
 			ui.Row(c).Gap(8).Children(func() {
-				submitted := ui.TextInput(c.Key("advanced-target"), &f.target).Label(a.tr("Protocol target")).Placeholder(placeholder).Grow(1).MaxLength(4096).Disabled(locked).Submitted()
+				target := ui.TextInput(c.Key("advanced-target"), &f.target).Label(a.tr("Protocol target")).Placeholder(placeholder).Grow(1).MaxLength(4096).Disabled(locked)
+				if target.Changed() && page == 9 && f.message != "" {
+					f.message = ""
+					v.message = "Message draft cleared after the endpoint changed"
+				}
 				if s.busy && s.page == page {
 					if ui.Button(c, a.tr("Cancel observation")).Disabled(s.canceling).Clicked() {
 						s.stop()
 					}
-				} else if ui.PrimaryButton(c, a.tr("Run observation")).Disabled(locked).Clicked() || submitted && !locked {
+				} else if ui.PrimaryButton(c, a.tr("Run observation")).Disabled(locked).Clicked() || target.Submitted() && !locked {
 					s.start(page)
 				}
 			})
 			if page == 5 {
 				if ui.Checkbox(c.Key("http3"), &f.http3, a.tr("HTTP/3 only (QUIC)")).Disabled(locked).Changed() && f.http3 {
 					f.proxy = ""
-					f.user = ""
-					f.password = ""
+					f.clearSignIn()
 					f.compare = false
 					f.auth = false
 					f.localDNS = false
@@ -206,10 +213,14 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 			}
 			if page != 6 && !(page == 5 && f.http3) {
 				ui.Text(c, a.tr("PROXY (optional except Proxy Inspector)")).FontSize(11).Bold().TextColor(t.TextMuted)
-				ui.TextInput(c.Key("proxy"), &f.proxy).Label(a.tr("Proxy endpoint")).Placeholder(a.tr("http://127.0.0.1:8080 · socks5://127.0.0.1:1080")).MaxLength(256).Disabled(locked)
+				if ui.TextInput(c.Key("proxy"), &f.proxy).Label(a.tr("Proxy endpoint")).Placeholder(a.tr("http://127.0.0.1:8080 · socks5://127.0.0.1:1080")).MaxLength(256).Disabled(locked).Changed() {
+					f.clearSignIn()
+				}
 				ui.Row(c).Gap(12).Wrap().Children(func() {
 					ui.Checkbox(c.Key("compare"), &f.compare, a.tr("Compare direct + proxy")).Disabled(locked)
-					ui.Checkbox(c.Key("auth"), &f.auth, a.tr("Proxy credentials")).Disabled(locked)
+					if ui.Checkbox(c.Key("auth"), &f.auth, a.tr("Proxy credentials")).Disabled(locked).Changed() && !f.auth {
+						f.clearSignIn()
+					}
 					if strings.HasPrefix(strings.ToLower(strings.TrimSpace(f.proxy)), "socks5://") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(f.proxy)), "socks5h://") {
 						ui.Checkbox(c.Key("local-dns"), &f.localDNS, a.tr("Resolve target locally")).Disabled(locked)
 					} else if !locked {
@@ -221,7 +232,7 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 						ui.TextInput(c.Key("username"), &f.user).Label(a.tr("Proxy username")).Placeholder(a.tr("Username")).Grow(1).MaxLength(255).Disabled(locked)
 						ui.TextInput(c.Key("password"), &f.password).Label(a.tr("Proxy password")).Placeholder(a.tr("Password")).Password().Grow(1).MaxLength(255).Disabled(locked)
 					})
-					ui.Text(c, a.tr("HTTP and SOCKS5 proxy authentication is not encrypted on the proxy hop. Password clears on run.")).FontSize(11).TextColor(t.TextMuted)
+					ui.Text(c, a.tr("HTTP and SOCKS5 proxy sign-in is unencrypted. Credentials clear on run, proxy edit or leaving this page.")).FontSize(11).TextColor(t.TextMuted)
 				}
 			}
 			if page == 9 {
