@@ -159,7 +159,7 @@ func (a *workspace) diagnosticStageDetail(s diagnostic.Step, code int) string {
 func (a *workspace) reportHeader(c *ui.Context, r diagnostic.Report) {
 	t := c.Theme()
 	if a.reportNote != "" {
-		ui.Text(c, a.tr(a.reportNote)).FontSize(12).Bold().TextColor(t.Warning)
+		a.readers[0].mark(ui.Text(c, a.tr(a.reportNote))).FontSize(12).Bold().TextColor(t.Warning)
 	}
 	a.readers[0].mark(ui.Row(c)).Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Column(c).Gap(4).Grow(1).MinWidth(0).Children(func() {

@@ -40,7 +40,12 @@ func (a *workspace) setDirectTarget(t reusableTarget, page, deadline int) {
 		if page == 6 {
 			target = net.JoinHostPort(t.host, t.port)
 		}
-		*a.advanced.form(page) = advancedForm{initialized: true, target: target, deadline: deadline}
+		form := a.advanced.form(page)
+		next := advancedForm{initialized: true, target: target, deadline: deadline}
+		if *form != next {
+			a.advanced.results[page-5].inputsChanged()
+		}
+		*form = next
 	case 11:
 		a.network.routeHost = t.host
 	}

@@ -50,6 +50,9 @@ func (a *workspace) applyPreferenceChanges(previous *journal.Preferences) {
 	}
 	if previous == nil || previous.Deadline != a.prefs.Deadline {
 		for i := range a.advanced.forms {
+			if a.advanced.forms[i].deadline != a.prefs.Deadline {
+				a.advanced.results[i].inputsChanged()
+			}
 			a.advanced.forms[i].deadline = a.prefs.Deadline
 		}
 	}
