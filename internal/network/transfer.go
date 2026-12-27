@@ -321,15 +321,16 @@ func runTransfer(parent context.Context, c TransferConfig, u *url.URL, rt route,
 		}
 	})
 	defer func() {
-		m.flush(time.Now())
+		end := time.Now()
+		m.flush(end)
 		r.Bytes = m.bytes
 		r.Reads = m.reads
 		r.Points = m.points
-		r.Elapsed = time.Since(m.start)
+		r.Elapsed = end.Sub(m.start)
 		r.FirstByte = m.first
 		r.MaxGap = m.maxGap
 		if !m.lastEvent.IsZero() {
-			r.TailGap = time.Since(m.lastEvent)
+			r.TailGap = end.Sub(m.lastEvent)
 		} else {
 			r.TailGap = r.Elapsed
 		}

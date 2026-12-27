@@ -148,4 +148,13 @@
 - macOS ARM64 与 Universal 均由 MyGo 重新构建；Universal Mach-O 同时包含 arm64/x86_64，ARM64 包为 arm64。两套 App 均生成 `AppIcon.icns`，本机 ad-hoc 签名验证通过；两个 DMG `hdiutil verify`、Universal ZIP `unzip -t` 与 SHA-256 校验通过。
 - Universal 与 ARM64 App 分别实际启动验收：隔离 HOME、SQLite Schema v4、1050×720 原生窗口、第二实例拒绝和正常退出均通过。
 - macOS 上额外进行 `GOOS=windows GOARCH=amd64 CGO_ENABLED=0` 静态编译和 MyGo Windows 资源预构建，生成 GUI PE32+ AMD64 可执行文件并复制品牌资源。该步骤仅验证 Windows 目标编译与图标资源管线，不代表可发布构建；SQLite CGO 与 NSIS 安装器仍由 Windows runner 工作流进行真实构建。
-- Windows runner 原生 CGO 构建、完整测试、NSIS 静默安装/卸载、运行时 DLL 依赖检查与 Release 上传，待本次 GitHub Actions 工作流执行。Windows 实机交互、SmartScreen 真实提示和长期运行仍需后续验收。
+- 发布后的复查见下节。Windows 实机交互、SmartScreen 真实提示和长期运行仍需后续验收。
+
+## Windows 发布流程复查与本地修正
+
+2026-12-27 复查 [v0.13.1 工作流日志](https://github.com/weepwood/NetScope/actions/runs/47392551911)。旧版安装包完成了构建、PE 检查与 NSIS 静默安装和卸载。工作流显示成功，但 `go test` 有 11 项失败，涉及主程序 6 项、journal 4 项和 network 1 项。旧脚本在失败后仍继续执行并上传了资产。该次运行不能作为 Windows 全量测试通过的依据。
+
+- 新脚本逐条检查原生命令的退出码。只有标签、版本、依赖、测试、静态检查、构建、PE 和安装流程均通过，且未勾选 `verify_only`，才执行上传步骤。首次验证新标签时建议勾选该选项。源码取自输入的标签，旧标签不会包含本地修复。
+- 在 macOS ARM64 逐一给构建阶段的 9 个外部命令注入非零退出码，每次都在失败处停止。另验证了空导入表、额外 MinGW 运行时、正常 PE 和错误标签这四种情形。已通过 actionlint 与 PowerShell 语法解析，未调用 GitHub 发布接口。
+- 11 项相关测试和 3 项补充测试在 macOS 单核条件下各通过 12 次。使用 LLVM-MinGW 交叉编译 Windows x64 GUI 主程序及 9 个测试二进制，启用 SQLite CGO。该验证没有运行 Windows 二进制，修订后的 Windows 原生测试、安装和卸载仍待验证。
+- POSIX 环境验证数据库、备份和导出为常规文件且权限为 `0600`。Windows 验证常规文件及当前用户的读写能力。Windows 文件的实际访问权限由目录及文件 ACL 决定，Go 的权限位无法证明其他账户不可读。

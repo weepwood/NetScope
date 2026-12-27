@@ -6,8 +6,11 @@ on:
       release_tag:
         description: Existing GitHub Release tag to attach the Windows x64 installer to
         required: true
-        default: v0.13.1
         type: string
+      verify_only:
+        description: Run all checks and the install smoke test without uploading assets
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -20,14 +23,15 @@ jobs:
   build-and-upload:
     name: Build and publish Windows x64 installer
     runs-on: windows-latest
+    timeout-minutes: 35
     env:
       RELEASE_TAG: ${{ inputs.release_tag }}
-      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Check out the release source
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.release_tag }}
+          ref: refs/tags/${{ inputs.release_tag }}
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v6
@@ -46,21 +50,39 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          # Native executables can return nonzero without throwing. Check each
+          # result before a later command replaces the process exit code.
+          function Assert-Success([string]$Command) {
+            if ($LASTEXITCODE -ne 0) { throw "$Command failed with exit code $LASTEXITCODE" }
+          }
           $config = Get-Content mygo.json -Raw | ConvertFrom-Json
           $version = [string]$config.version
-          if ("v$version" -ne $env:RELEASE_TAG) {
+          if (-not $version -or "v$version" -cne $env:RELEASE_TAG) {
             throw "Release tag $env:RELEASE_TAG does not match mygo.json version $version"
+          }
+          if ((Get-Content version.go -Raw) -cnotmatch ('(?m)^const appVersion = "' + [regex]::Escape($version) + '"\s*$')) {
+            throw "version.go does not match mygo.json version $version"
           }
 
           $env:PATH = "C:\msys64\mingw64\bin;$env:PATH"
           $env:CGO_ENABLED = '1'
           $env:MYGO_LDFLAGS = '-extldflags=-static'
           go version
+          Assert-Success 'go version'
           gcc --version
+          Assert-Success 'gcc'
           go mod download
-          go test -count=1 -timeout 180s ./...
+          Assert-Success 'go mod download'
+          go mod verify
+          Assert-Success 'go mod verify'
+          go test -count=1 -timeout 300s ./...
+          Assert-Success 'go test'
           go vet ./...
+          Assert-Success 'go vet'
+          go tool mygo vet
+          Assert-Success 'go tool mygo vet'
           go tool mygo build -platform windows/amd64 -o build/release -version $version
+          Assert-Success 'go tool mygo build'
 
           $stage = Join-Path $PWD 'build\release\windows-amd64'
           $installerName = "netscope-setup-$version-amd64.exe"
@@ -86,7 +108,12 @@ jobs:
           }
           Write-Host "Application: $($appExe.Name) ($('{0:N1}' -f ((Get-Item $appExe.FullName).Length / 1MB)) MiB)"
           Write-Host "Installer: $installerName ($('{0:N1}' -f ((Get-Item $installer).Length / 1MB)) MiB)"
-          $runtimeDeps = & objdump -p $appExe.FullName | Select-String -Pattern 'DLL Name:\s*(libgcc|libstdc|libwinpthread)'
+          $imports = & objdump -p $appExe.FullName
+          Assert-Success 'objdump'
+          if (-not ($imports | Select-String -Pattern 'DLL Name:')) {
+            throw 'No PE import table found. Cannot verify runtime dependencies.'
+          }
+          $runtimeDeps = $imports | Select-String -Pattern 'DLL Name:\s*(libgcc|libstdc|libwinpthread)'
           if ($runtimeDeps) {
             throw ("The app depends on an external MinGW runtime DLL: " + ($runtimeDeps -join '; '))
           }
@@ -110,6 +137,9 @@ jobs:
           Write-Host 'NSIS silent per-user install and uninstall: passed.'
 
       - name: Merge checksums and upload to the existing Release
+        if: ${{ success() && !inputs.verify_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'

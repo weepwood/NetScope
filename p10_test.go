@@ -1,8 +1,10 @@
 package main
 
 import (
-	"github.com/egoist/mygo/ui"
+	"runtime"
 	"testing"
+
+	"github.com/egoist/mygo/ui"
 )
 
 func TestP10PlanAndEchoAuthorization(t *testing.T) {
@@ -57,8 +59,8 @@ func TestP10NativeControls(t *testing.T) {
 	if e := tt.Click("Native ICMP route"); e != nil {
 		t.Fatal(e)
 	}
-	if !a.network.nativeRoute || !tt.HasText("Route Trace") {
-		t.Fatal("native route not selected")
+	if a.network.nativeRoute != (runtime.GOOS != "windows") || !tt.HasText("Route Trace") {
+		t.Fatalf("native route checkbox on %s: %v", runtime.GOOS, a.network.nativeRoute)
 	}
 	captureAdvanced(t, tt, "p10-native-route")
 	a.navigate(16)
@@ -69,6 +71,15 @@ func TestP10NativeControls(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 	captureAdvanced(t, tt, "p10-plan")
+	if err := tt.Click("Repeated route (3 rounds)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("Native ICMP route"); err != nil {
+		t.Fatal(err)
+	}
+	if a.sessions.nativeRoute != (runtime.GOOS != "windows") {
+		t.Fatalf("session route checkbox on %s: %v", runtime.GOOS, a.sessions.nativeRoute)
+	}
 	a.navigate(3)
 	a.tools.mode = 2
 	a.tools.holdEcho = true

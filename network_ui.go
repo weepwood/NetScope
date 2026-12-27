@@ -14,6 +14,8 @@ import (
 	"netscope/internal/networklab"
 )
 
+const nativeRouteAvailable = runtime.GOOS != "windows"
+
 type networkEvent struct {
 	round    *network.RouteRound
 	route    *network.RouteReport
@@ -87,7 +89,7 @@ func (s *networkState) start(page int) {
 			validate = network.ValidateRouteSeries
 		}
 		if s.nativeRoute {
-			if runtime.GOOS == "windows" {
+			if !nativeRouteAvailable {
 				s.message[0] = "Native raw-socket route tracing is disabled on Windows; use system tracert."
 				return
 			}
@@ -297,7 +299,7 @@ func (a *workspace) routeView(c *ui.Context) {
 	ui.Scroll(c.Key("route-scroll")).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
 		ui.Column(c).Padding(14).Gap(10).Radius(9).Border(1, t.Border).Background(t.Surface).Children(func() {
 			ui.Text(c, a.tr("ROUTE TARGET")).FontSize(11).Bold().TextColor(t.TextMuted)
-			ui.Checkbox(c.Key("native-route"), &s.nativeRoute, a.tr("Native ICMP route")).Disabled(locked || runtime.GOOS == "windows")
+			ui.Checkbox(c.Key("native-route"), &s.nativeRoute, a.tr("Native ICMP route")).Disabled(locked || !nativeRouteAvailable)
 			ui.Row(c).Gap(8).Children(func() {
 				ui.TextInput(c.Key("route-host"), &s.routeHost).Label(a.tr("Route target")).Placeholder(a.tr("Hostname or IP")).Grow(1).MaxLength(253).Disabled(locked)
 				a.networkActions(c, 11, "Trace route")
@@ -319,7 +321,7 @@ func (a *workspace) routeView(c *ui.Context) {
 			if s.routeRounds == 3 {
 				s.routeHops = 0
 			}
-			if runtime.GOOS == "windows" {
+			if !nativeRouteAvailable {
 				ui.Text(c, a.tr("Windows uses tracert.exe: three probes per hop, 500 ms per-probe timeout, 60 s overall (120 s for 10-round mode). Slow routes may finish fewer rounds; native raw-socket tracing is disabled.")).FontSize(11).TextColor(t.TextMuted)
 			} else if s.nativeRoute {
 				ui.Text(c, a.tr("Native ICMP: up to 100 hop probes, 120 s overall; no privilege escalation.")).FontSize(11).TextColor(t.TextMuted)

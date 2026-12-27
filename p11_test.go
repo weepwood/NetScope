@@ -1,12 +1,14 @@
 package main
 
 import (
+	"runtime"
+	"testing"
+	"time"
+
 	"github.com/egoist/mygo/ui"
 	"netscope/internal/probe"
 	"netscope/internal/protocol"
 	"netscope/internal/session"
-	"testing"
-	"time"
 )
 
 func TestP11PlanReuseNeedsNewConsent(t *testing.T) {
@@ -20,8 +22,11 @@ func TestP11PlanReuseNeedsNewConsent(t *testing.T) {
 	p := session.Plan{Origin: "https://fixture.test", Family: "IPv6", SkipTCP: true, Route: true, NativeRoute: true, HTTP3: true}
 	a.reuseSessionPlan(p)
 	c := a.sessions.config()
-	if c.Target != p.Origin || c.Family != "IPv6" || !c.SkipTCP || !c.NativeRoute || !c.HTTP3 || c.Password != "" || c.Username != "" || a.sessions.authorized || a.sessions.busy {
+	if c.Target != p.Origin || c.Family != "IPv6" || !c.SkipTCP || !c.HTTP3 || c.Password != "" || c.Username != "" || a.sessions.authorized || a.sessions.busy {
 		t.Fatal(c)
+	}
+	if c.Route != (runtime.GOOS != "windows") || c.NativeRoute != c.Route {
+		t.Fatalf("unsupported method was substituted while copying plan: %+v", c)
 	}
 	a.startSession()
 	if a.sessions.busy {

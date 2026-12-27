@@ -3,8 +3,10 @@ package journal
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -104,10 +106,7 @@ func TestBackupRestoreAndTaskSequence(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	info, e := os.Stat(path)
-	if e != nil || info.Mode().Perm() != 0600 {
-		t.Fatal(info, e)
-	}
+	requireLocalFile(t, path)
 	if e = s.DeleteTask(ctx, id); e != nil {
 		t.Fatal(e)
 	}
@@ -240,7 +239,11 @@ func BenchmarkJournalQuery10000(b *testing.B) {
 }
 
 func TestSQLiteLiteralPath(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "local ?# data")
+	name := "local %3F# & 数据"
+	if runtime.GOOS != "windows" {
+		name += "?"
+	}
+	dir := filepath.Join(t.TempDir(), name)
 	s, e := Open(dir)
 	if e != nil {
 		t.Fatal(e)
@@ -251,5 +254,19 @@ func TestSQLiteLiteralPath(t *testing.T) {
 	}
 	if _, e = s.Insert(context.Background(), []Record{sample("TCP", "literal", "OK")}); e != nil {
 		t.Fatal(e)
+	}
+}
+
+func TestSQLiteURIKeepsReservedCharactersInPath(t *testing.T) {
+	// '?' is legal in a URI path when escaped, even on platforms where we
+	// cannot create a file with a literal question mark.
+	path := filepath.Join(t.TempDir(), "local ?# %3F& 数据", "history.sqlite3")
+	u, err := url.Parse(sqliteURI(path, "rwc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Scheme != "file" || u.RawQuery != "mode=rwc" || u.Fragment != "" ||
+		strings.TrimPrefix(u.Path, "/") != strings.TrimPrefix(filepath.ToSlash(path), "/") {
+		t.Fatalf("SQLite path changed: %q became %q", path, u)
 	}
 }

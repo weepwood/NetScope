@@ -3,6 +3,10 @@ package main
 func init() {
 	for k, v := range map[string]string{
 		"Native ICMP route": "原生 ICMP 路由",
+		"Native ICMP routes are unavailable on Windows.":                                "Windows 不支持原生 ICMP 路由。",
+		"Plan copied without the unsupported native route. Review and authorize again.": "已复制计划并移除本机不支持的原生路由步骤，请检查并重新授权。",
+		"Native raw-socket route tracing is disabled on Windows; use system tracert.":   "Windows 已禁用原生路由追踪，请使用系统 tracert。",
+		"Windows uses tracert.exe: three probes per hop, 500 ms per-probe timeout, 60 s overall (120 s for 10-round mode). Slow routes may finish fewer rounds; native raw-socket tracing is disabled.": "Windows 使用系统 tracert.exe，每跳探测 3 次，单次超时 500 毫秒。总时限 60 秒，10 轮模式为 120 秒。慢速路由可能无法完成所有轮次，原生路由追踪已禁用。",
 		"Native ICMP: up to 100 hop probes, 120 s overall; no privilege escalation.": "原生 ICMP：最多 100 个逐跳探测，总时限 120 秒；不自动提权。",
 		"HTTP/3 only (QUIC)": "仅 HTTP/3（QUIC）",
 		"Direct HTTPS over QUIC only; no TCP fallback, proxy or 0-RTT.":       "仅直连 HTTPS over QUIC；不回退 TCP，不使用代理或 0-RTT。",

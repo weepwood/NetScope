@@ -26,6 +26,8 @@ Windows 安装程序按用户安装至 `%LOCALAPPDATA%\Programs\NetScope`，不�
 
 ## Windows 平台边界
 
+> 后续复查发现 [该版本的 Windows 构建日志](https://github.com/weepwood/NetScope/actions/runs/47392551911) 中有 11 项测试失败。工作流仍完成了构建和安装检查并上传资产。详见 [验收记录](QA.md#windows-发布流程复查与本地修正)。
+
 - ICMP Echo 使用 Windows 系统 `ping.exe`，按系统语言解析结果；低于 1ms 的显示仅作为上界，不记录为精确 RTT。
 - 系统路由追踪使用 `tracert.exe`。Windows 系统工具固定每跳三个探测，当前每个探测超时为 500ms；普通模式总时限 60 秒，10 轮模式总时限 120 秒，慢路径可能无法完成全部轮次。这与 macOS/Linux 的单探测逐跳模式不同。
 - Native ICMP Raw Socket 路由追踪在 Windows UI 中禁用，不请求管理员权限。

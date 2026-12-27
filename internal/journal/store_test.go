@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,31 @@ func openTest(t *testing.T) *Store {
 func sample(kind, target, state string) Record {
 	return Record{At: time.Now(), Kind: kind, Target: target, Route: "Direct", State: state, Attempts: 1}
 }
+
+func requireLocalFile(t *testing.T, path string) {
+	t.Helper()
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("%s is not a regular file: %v", path, info.Mode())
+	}
+	if runtime.GOOS == "windows" {
+		// FileMode reflects the read-only attribute on Windows. It cannot
+		// describe the ACL inherited from the per-user application directory.
+		f, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	} else if info.Mode().Perm() != 0600 {
+		t.Fatalf("%s has permissions %v, want 0600", path, info.Mode())
+	}
+}
+
 func TestPersistenceAndPermissions(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -60,13 +86,7 @@ func TestPersistenceAndPermissions(t *testing.T) {
 	if e != nil || len(rows) != 1 || rows[0].LatencyMS == nil || *rows[0].LatencyMS != 12 {
 		t.Fatal(rows, e)
 	}
-	info, e := os.Stat(filepath.Join(dir, "history.sqlite3"))
-	if e != nil {
-		t.Fatal(e)
-	}
-	if info.Mode().Perm() != 0600 {
-		t.Fatal(info.Mode())
-	}
+	requireLocalFile(t, filepath.Join(dir, "history.sqlite3"))
 	if e = s.DeleteTask(ctx, id); e != nil {
 		t.Fatal(e)
 	}
@@ -256,10 +276,7 @@ func TestExportsAndFormulaEscape(t *testing.T) {
 				t.Fatal(string(b))
 			}
 		}
-		info, e := os.Stat(path)
-		if e != nil || info.Mode().Perm() != 0600 {
-			t.Fatal(info, e)
-		}
+		requireLocalFile(t, path)
 	}
 }
 func TestRejectFutureSchema(t *testing.T) {

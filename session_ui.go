@@ -63,6 +63,11 @@ func (a *workspace) startSession() {
 		s.notice = "Confirm the current session plan"
 		return
 	}
+	if cfg.NativeRoute && !nativeRouteAvailable {
+		s.notice = "Native ICMP routes are unavailable on Windows."
+		s.revoke()
+		return
+	}
 	if e := session.Validate(cfg); e != nil {
 		s.notice = e.Error()
 		s.revoke()
@@ -225,7 +230,7 @@ func (a *workspace) sessionView(c *ui.Context) {
 			ui.Row(c).Gap(8).Wrap().Children(func() {
 				ui.Checkbox(c.Key("session-route"), &s.route, a.tr("Repeated route (3 rounds)")).Disabled(locked)
 				if s.route {
-					ui.Checkbox(c.Key("session-native"), &s.nativeRoute, a.tr("Native ICMP route")).Disabled(locked)
+					ui.Checkbox(c.Key("session-native"), &s.nativeRoute, a.tr("Native ICMP route")).Disabled(locked || !nativeRouteAvailable)
 				}
 				ui.Checkbox(c.Key("session-stream"), &s.stream, a.tr("SSE observation")).Disabled(locked || s.http3)
 				if ui.Checkbox(c.Key("session-http3"), &s.http3, a.tr("HTTP/3 only (QUIC)")).Disabled(locked).Changed() && s.http3 {
@@ -235,6 +240,9 @@ func (a *workspace) sessionView(c *ui.Context) {
 					s.password = ""
 				}
 			})
+			if s.route && !nativeRouteAvailable {
+				ui.Text(c, a.tr("Native ICMP routes are unavailable on Windows.")).FontSize(11).TextColor(t.TextMuted)
+			}
 			ui.TextInput(c.Key("session-proxy"), &s.proxy).Label(a.tr("Optional proxy")).Placeholder("http://localhost:8080").MaxLength(512).Disabled(locked || s.http3)
 			if s.proxy != "" {
 				ui.Row(c).Gap(8).Children(func() {
@@ -765,4 +773,9 @@ func (a *workspace) reuseSessionPlan(p session.Plan) {
 		s.longTCP = false
 	}
 	s.notice = "Plan copied from archive; review target path and credentials, then authorize again."
+	if p.NativeRoute && !nativeRouteAvailable {
+		// Do not substitute another route method in an archived plan.
+		s.route, s.nativeRoute = false, false
+		s.notice = "Plan copied without the unsupported native route. Review and authorize again."
+	}
 }
