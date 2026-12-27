@@ -14,7 +14,9 @@ type settingsState struct {
 	initialized                           bool
 	loadingBackups, backupsLoaded, saving bool
 	draft                                 journal.Preferences
-	backups                               []string
+	backups                               []journal.BackupInfo
+	picker                                backupPicker
+	backupListError                       bool
 	selected                              string
 	confirm                               bool
 	confirmName                           string
@@ -53,30 +55,24 @@ func (a *workspace) refreshBackups() {
 	}
 	s := &a.settings
 	s.loadingBackups = true
-	job := journalJob{kind: "list backups", timeout: 5 * time.Second, run: func(_ context.Context, store *journal.Store) (any, error) { return store.Backups() }}
+	job := journalJob{kind: "list backups", timeout: 5 * time.Second, run: func(ctx context.Context, store *journal.Store) (any, error) { return store.ListBackups(ctx) }}
 	job.apply = func(value any, e error) {
 		s.loadingBackups = false
 		s.backupsLoaded = true
+		s.backupListError = e != nil
+		s.picker = backupPicker{}
 		if e != nil {
-			s.notice = e.Error()
+			s.selected, s.backups = "", nil
 			return
 		}
-		list, ok := value.([]string)
-		if !ok {
-			s.notice = "Invalid backup list"
-			return
-		}
-		s.backups = list
-		found := false
-		for _, v := range list {
-			if v == s.selected {
-				found = true
-			}
-		}
-		if !found {
+		s.backups = value.([]journal.BackupInfo)
+		if !s.selectedBackup().CanPreview() {
 			s.selected = ""
-			if len(list) > 0 {
-				s.selected = list[0]
+			for _, item := range s.backups {
+				if item.CanPreview() {
+					s.selected = item.Name
+					break
+				}
 			}
 		}
 	}
@@ -195,30 +191,7 @@ func (a *workspace) settingsView(c *ui.Context) {
 				ui.Text(c, a.library.problem).FontSize(11).SingleLine().TextColor(t.TextMuted).Tooltip(a.library.problem)
 			}
 			ui.Text(c, a.tr("Logical JSON backups contain history, sessions, monitors, presets and preferences. They are not encrypted.")).FontSize(11).TextColor(t.TextMuted)
-			path := filepath.Join(a.library.store.Dir, "backups")
-			ui.Text(c, path).FontSize(11).TextColor(t.TextMuted).SingleLine().Tooltip(path)
-			locked := a.storageLocked()
-			ui.Row(c).Gap(8).Wrap().Children(func() {
-				if ui.Button(c, a.tr("Create backup")).Disabled(locked || s.confirm).Clicked() {
-					a.startBackup()
-				}
-				if ui.Button(c, a.tr("Refresh backups")).Disabled(locked).Clicked() {
-					s.resetRestore()
-					a.refreshBackups()
-				}
-			})
-			if len(s.backups) > 0 {
-				if ui.Select(c.Key("backup-selection"), &s.selected, s.backups).Disabled(locked).Changed() {
-					s.resetRestore()
-				}
-				if ui.Button(c, a.tr("Preview restore")).Disabled(locked || s.confirm || s.selected == "").Clicked() {
-					a.reviewBackup()
-				}
-			} else if s.loadingBackups {
-				ui.Text(c, a.tr("Loading backups…")).FontSize(11).TextColor(t.TextMuted)
-			} else {
-				ui.Text(c, a.tr("No backups yet")).FontSize(11).TextColor(t.TextMuted)
-			}
+			a.backupControls(c)
 		})
 		if s.notice != "" {
 			ui.Text(c, a.tr(s.notice)).FontSize(12).TextColor(t.TextMuted)
@@ -228,6 +201,8 @@ func (a *workspace) settingsView(c *ui.Context) {
 		a.restoreDialog(c)
 	} else if s.showCheck {
 		a.storageCheckDialog(c)
+	} else if s.picker.open {
+		a.backupPickerDialog(c)
 	}
 }
 func (a *workspace) restoreSelected() {
@@ -244,6 +219,7 @@ func (a *workspace) restoreSelected() {
 }
 func (a *workspace) finishRestore(safety string) {
 	s := &a.settings
+	s.selected = filepath.Base(safety)
 	a.analysis = analysisState{}
 	a.sessions = sessionState{}
 	a.report = nil

@@ -11,6 +11,7 @@ func (a *workspace) navigate(page int) {
 	}
 	a.settings.resetRestore()
 	a.settings.showCheck = false
+	a.settings.picker = backupPicker{}
 	a.library.exportOpen = false
 	a.library.retentionOpen = false
 	a.library.resetRetention()
@@ -43,7 +44,7 @@ func (a *workspace) navigate(page int) {
 }
 func (a *workspace) shortcuts(c *ui.Context) {
 	// Do not consume keys needed by native text fields or popup controls.
-	if a.commands.open || a.settings.confirm || a.settings.showCheck || a.library.exportOpen || a.library.retentionOpen {
+	if a.commands.open || a.settings.confirm || a.settings.showCheck || a.settings.picker.open || a.library.exportOpen || a.library.retentionOpen {
 		return
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyK) {

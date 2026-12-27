@@ -17,7 +17,7 @@ func TestLocalFileDiscardsCanceledAndFailedWrites(t *testing.T) {
 	dir := t.TempDir()
 	for _, fail := range []bool{false, true} {
 		ctx, cancel := context.WithCancel(context.Background())
-		path, err := writeLocalFile(ctx, dir, "csv", func(w io.Writer) error {
+		path, err := writeLocalFile(ctx, dir, "netscope-", "csv", func(w io.Writer) error {
 			if _, err := w.Write(make([]byte, 128<<10)); err != nil {
 				return err
 			}

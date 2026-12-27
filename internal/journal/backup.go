@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -210,34 +209,17 @@ func readSnapshot(ctx context.Context, tx *sql.Tx) (Snapshot, error) {
 	return b, nil
 }
 func (s *Store) Backup(ctx context.Context) (string, error) {
+	return s.saveBackup(ctx, "netscope-")
+}
+
+func (s *Store) saveBackup(ctx context.Context, prefix string) (string, error) {
 	b, e := s.snapshot(ctx)
 	if e != nil {
 		return "", e
 	}
-	return writeLocalFile(ctx, filepath.Join(s.Dir, "backups"), "json", func(w io.Writer) error {
+	return writeLocalFile(ctx, filepath.Join(s.Dir, "backups"), prefix, "json", func(w io.Writer) error {
 		return encodeSnapshot(&backupWriter{ctx: ctx, w: w, left: maxBackupBytes}, b)
 	})
-}
-func (s *Store) Backups() ([]string, error) {
-	dir := filepath.Join(s.Dir, "backups")
-	if e := privateDir(dir); e != nil {
-		return nil, e
-	}
-	entries, e := os.ReadDir(dir)
-	if e != nil {
-		return nil, e
-	}
-	var names []string
-	for _, v := range entries {
-		if v.Type().IsRegular() && strings.HasPrefix(v.Name(), "netscope-") && strings.HasSuffix(v.Name(), ".json") {
-			names = append(names, v.Name())
-		}
-	}
-	sort.Sort(sort.Reverse(sort.StringSlice(names)))
-	if len(names) > 50 {
-		names = names[:50]
-	}
-	return names, nil
 }
 func (s *Store) loadBackup(name string) (Snapshot, error) {
 	b, err := s.readBackup(context.Background(), name)
@@ -254,7 +236,7 @@ func (s *Store) readBackup(ctx context.Context, name string) (verifiedBackup, er
 	if err := ctx.Err(); err != nil {
 		return b, err
 	}
-	if name == "" || filepath.Base(name) != name || !strings.HasPrefix(name, "netscope-") || !strings.HasSuffix(name, ".json") {
+	if !isBackupName(name) {
 		return b, errors.New("invalid backup selection")
 	}
 	dir := filepath.Join(s.Dir, "backups")
@@ -318,7 +300,7 @@ func (s *Store) restore(ctx context.Context, name string, preview *BackupPreview
 	if preview != nil && b.digest != preview.digest {
 		return "", ErrBackupChanged
 	}
-	safety, e := s.Backup(ctx)
+	safety, e := s.saveBackup(ctx, safetyBackupPrefix)
 	if e != nil {
 		return "", fmt.Errorf("pre-restore backup failed: %w", e)
 	}

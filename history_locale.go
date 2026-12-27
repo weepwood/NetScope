@@ -60,6 +60,18 @@ func init() {
 		"SQLite quick check and saved data validation passed":                                     "SQLite 快速检查和已存数据校验均通过",
 		"Saved settings · %d days · %s":                                                           "已保存的设置 · 保留 %d 天 · %s",
 		"Read-only check. Backups and exports were not checked. Failed writes were not repeated.": "本次只读检查不含备份和导出文件，未重试之前失败的写入。",
+		"Empty file":                           "空文件",
+		"Over 128 MiB":                         "超过 128 MiB",
+		"Modified %s · %s":                     "修改时间 %s · %s",
+		"Browse backups":                       "浏览备份",
+		"Open backup folder":                   "打开备份目录",
+		"Could not open backup folder":         "无法打开备份目录",
+		"No file meets the backup size limits": "没有符合大小要求的备份文件",
+		"Could not list backup files. Refresh to try again.": "读取备份列表失败，请刷新重试。",
+		"%d of %d files":                      "匹配 %d / %d 个文件",
+		"Search by filename or modified date": "搜索文件名或修改日期",
+		"No matching backups":                 "没有匹配的备份",
+		"Select file":                         "选择文件",
 	} {
 		zh[key] = value
 	}

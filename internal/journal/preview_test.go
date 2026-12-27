@@ -93,6 +93,9 @@ func TestPreviewRetentionMatchesRestoreAndSafetyBackup(t *testing.T) {
 	if err != nil || safety == "" {
 		t.Fatal(safety, err)
 	}
+	if !(BackupInfo{Name: filepath.Base(safety)}).IsSafetyCopy() || (BackupInfo{Name: filepath.Base(backup)}).IsSafetyCopy() {
+		t.Fatal("safety copy is indistinguishable from a manual backup")
+	}
 	got, err := s.snapshot(ctx)
 	if err != nil || len(got.Records) != 1 || got.Records[0].Target != "fresh" || len(got.Sessions) != 1 || got.Preferences.SaveHistory || got.Retention != 7 {
 		t.Fatal(got, err)

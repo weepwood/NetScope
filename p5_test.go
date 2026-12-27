@@ -104,6 +104,9 @@ func TestSettingsBackupRestoreUI(t *testing.T) {
 	if e != nil || len(names) != 2 {
 		t.Fatal(names, e)
 	}
+	if !a.settings.selectedBackup().IsSafetyCopy() {
+		t.Fatal("restore did not select its safety copy for review")
+	}
 }
 func TestServiceWithoutRenderingAndShutdown(t *testing.T) {
 	a := libraryWorkspace(t)

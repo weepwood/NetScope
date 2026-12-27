@@ -98,7 +98,7 @@ func (s *Store) exportFile(ctx context.Context, format string, encode func(io.Wr
 	if format != "json" && format != "csv" && format != "md" {
 		return "", fmt.Errorf("unsupported format")
 	}
-	return writeLocalFile(ctx, filepath.Join(s.Dir, "exports"), format, encode)
+	return writeLocalFile(ctx, filepath.Join(s.Dir, "exports"), "netscope-", format, encode)
 }
 
 func (s *Store) Export(format string, records []Record) (string, error) {

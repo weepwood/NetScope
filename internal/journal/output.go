@@ -11,14 +11,14 @@ import (
 
 // Write to a private sibling first. Neither a failed write nor cancellation
 // should leave a partial file that looks like a finished backup or export.
-func writeLocalFile(ctx context.Context, dir, extension string, encode func(io.Writer) error) (string, error) {
+func writeLocalFile(ctx context.Context, dir, prefix, extension string, encode func(io.Writer) error) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	if err := privateDir(dir); err != nil {
 		return "", err
 	}
-	f, err := os.CreateTemp(dir, "netscope-"+time.Now().Format("20060102-150405")+"-*.tmp")
+	f, err := os.CreateTemp(dir, prefix+time.Now().Format("20060102-150405")+"-*.tmp")
 	if err != nil {
 		return "", err
 	}
