@@ -19,7 +19,7 @@ func (a *workspace) localDataUnavailable(c *ui.Context) {
 		return
 	}
 	ui.Text(c, a.tr("Reopening loads saved settings and applies retention. Temporary history will be cleared, never imported.")).FontSize(11).TextColor(t.TextMuted)
-	if ui.Button(c, a.tr("Retry opening database")).Disabled(a.storageInUse()).Clicked() {
+	if ui.Button(c, a.tr("Retry opening database")).Disabled(a.storageInUse() || a.settingsChanged()).Clicked() {
 		a.retryLocalData()
 	}
 }

@@ -2,6 +2,12 @@ package main
 
 func init() {
 	for key, value := range map[string]string{
+		"Settings could not be saved. Your changes are still here.": "未能保存设置。修改已保留，可重试或放弃。",
+		"Go to backups":   "前往备份",
+		"Unsaved changes": "尚未应用",
+		"Discard changes": "放弃修改",
+		"Applying these changes will enable history for future diagnostics.":       "应用后将开始保存新的诊断历史。",
+		"Apply or discard your settings before restoring or reopening local data.": "恢复或重开本地数据库前，请先应用设置或放弃修改。",
 		"Saving local changes…":                         "正在保存本地更改…",
 		"Loading backups…":                              "正在读取备份列表…",
 		"Reloading local workspace…":                    "正在重新载入本地工作区…",

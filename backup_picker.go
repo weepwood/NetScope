@@ -99,7 +99,7 @@ func (a *workspace) backupControls(c *ui.Context) {
 			if ui.Button(c, a.tr("Browse backups")).Disabled(locked).Clicked() {
 				s.openBackupPicker()
 			}
-			if ui.PrimaryButton(c, a.tr("Preview restore")).Disabled(locked || s.confirm || !current.CanPreview()).Clicked() {
+			if ui.PrimaryButton(c, a.tr("Preview restore")).Disabled(locked || s.confirm || !current.CanPreview() || a.settingsChanged()).Clicked() {
 				a.reviewBackup()
 			}
 		}

@@ -52,7 +52,7 @@ func (a *workspace) reloadLocalData(store *journal.Store, done func(error)) {
 	a.library.initAsync(store, func(p journal.Preferences, err error) {
 		a.library.reloading = false
 		a.loadPreferences(p, err)
-		s.draft = a.prefs
+		a.discardSettings()
 		a.refreshBackups()
 		done(err)
 	})
@@ -60,7 +60,7 @@ func (a *workspace) reloadLocalData(store *journal.Store, done func(error)) {
 
 func (a *workspace) retryLocalData() {
 	dir := a.dataDir
-	if dir == "" || a.library.store != nil || a.page != 14 {
+	if dir == "" || a.library.store != nil || a.page != 14 || a.settingsChanged() {
 		return
 	}
 	if a.startStorage("reopen", func(ctx context.Context, _ *journal.Store) storageResult {

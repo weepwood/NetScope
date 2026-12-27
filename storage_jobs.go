@@ -62,7 +62,7 @@ func (a *workspace) startBackup() {
 }
 func (a *workspace) reviewBackup() {
 	name := a.settings.selected
-	if name == "" || a.page != 14 {
+	if name == "" || a.page != 14 || a.settingsChanged() {
 		return
 	}
 	if a.startStorage("preview", func(ctx context.Context, store *journal.Store) storageResult {
