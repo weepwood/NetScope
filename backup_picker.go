@@ -73,6 +73,9 @@ func (a *workspace) backupDetails(b journal.BackupInfo) string {
 	if b.IsSafetyCopy() {
 		return a.tr("Safety backup") + " · " + details
 	}
+	if b.IsImported() {
+		return a.tr("Imported copy") + " · " + details
+	}
 	return details
 }
 
@@ -84,6 +87,9 @@ func (a *workspace) backupControls(c *ui.Context) {
 	ui.Row(c).Gap(8).Wrap().Children(func() {
 		if ui.Button(c, a.tr("Create backup")).Disabled(locked || s.confirm).Clicked() {
 			a.startBackup()
+		}
+		if ui.Button(c, a.tr("Import backup…")).Disabled(locked || s.confirm).Tooltip(a.tr("Validate a JSON file and save a local copy without restoring.")).Clicked() {
+			a.chooseBackupFile()
 		}
 		if ui.Button(c, a.tr("Refresh backups")).Disabled(locked).Clicked() {
 			s.resetRestore()

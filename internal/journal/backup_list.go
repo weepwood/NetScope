@@ -13,6 +13,7 @@ import (
 )
 
 const safetyBackupPrefix = "netscope-safety-"
+const importBackupPrefix = "netscope-import-"
 
 type BackupInfo struct {
 	Name     string
@@ -22,6 +23,10 @@ type BackupInfo struct {
 
 func (b BackupInfo) IsSafetyCopy() bool {
 	return strings.HasPrefix(b.Name, safetyBackupPrefix)
+}
+
+func (b BackupInfo) IsImported() bool {
+	return strings.HasPrefix(b.Name, importBackupPrefix)
 }
 
 func (b BackupInfo) CanPreview() bool {

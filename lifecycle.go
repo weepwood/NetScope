@@ -16,7 +16,10 @@ func (a *workspace) service(now time.Time) bool {
 	if a.running || a.tools.busy || a.advanced.busy || a.network.busy || a.sessions.busy || a.storageBusy() {
 		a.lastTask = taskReceipt{}
 	}
-	changed := a.collectStorage()
+	changed := a.collectFileSelection()
+	if a.collectStorage() {
+		changed = true
+	}
 	a.collect()
 	if result := a.tools.collect(); result != "" {
 		a.receipt(a.tools.job, result)
@@ -44,7 +47,7 @@ func (a *workspace) service(now time.Time) bool {
 				l.fail(e)
 			}
 		}
-		if !a.closing && now.After(l.nextPrune) && !a.anyBusy() && l.db != nil && l.db.Pending() == 0 {
+		if !a.closing && a.settings.fileResult == nil && now.After(l.nextPrune) && !a.anyBusy() && l.db != nil && l.db.Pending() == 0 {
 			at := now
 			l.nextPrune = now.Add(time.Hour)
 			job := journalJob{kind: "prune history", timeout: 10 * time.Second, write: true, run: func(ctx context.Context, s *journal.Store) (any, error) {
@@ -107,6 +110,7 @@ func (a *workspace) shutdown() {
 		return
 	}
 	a.closing = true
+	a.settings.fileResult = nil
 	a.library.scheduler.PauseAll()
 	if a.storageBusy() {
 		a.storage.cancel()

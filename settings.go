@@ -11,6 +11,7 @@ import (
 )
 
 type settingsState struct {
+	fileResult                            chan fileSelection
 	initialized                           bool
 	loadingBackups, backupsLoaded, saving bool
 	draft                                 journal.Preferences

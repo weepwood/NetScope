@@ -38,7 +38,7 @@ func (a *workspace) storageLocked() bool {
 	return a.library.store == nil || a.storageInUse()
 }
 func (a *workspace) storageInUse() bool {
-	return a.closing || a.anyBusy() || a.library.scheduler.EnabledCount() > 0 || a.library.db.Pending() > 0
+	return a.closing || a.settings.fileResult != nil || a.anyBusy() || a.library.scheduler.EnabledCount() > 0 || a.library.db.Pending() > 0
 }
 func (a *workspace) startStorage(kind string, fn func(context.Context, *journal.Store) storageResult) bool {
 	if a.storageInUse() || (a.library.store == nil) != (kind == "reopen") {
@@ -137,7 +137,7 @@ func (a *workspace) collectStorage() bool {
 			return true
 		}
 		s := &a.settings
-		if r.kind == "backup" || r.kind == "restore" || r.kind == "reopen" {
+		if r.kind == "backup" || r.kind == "import" || r.kind == "restore" || r.kind == "reopen" {
 			a.receipt(14, taskResult(r.err, ""))
 		}
 		if r.kind == "reopen" || r.kind == "check" {
@@ -164,6 +164,8 @@ func (a *workspace) collectStorage() bool {
 				s.notice = a.tr("Storage operation timed out")
 			case r.kind == "preview":
 				s.notice = a.tr("Backup validation failed. Nothing was restored.")
+			case r.kind == "import":
+				s.notice = "Import failed. Choose a readable NetScope JSON backup of up to 128 MiB and check free space."
 			default:
 				s.notice = r.err.Error()
 			}
@@ -177,8 +179,12 @@ func (a *workspace) collectStorage() bool {
 			s.preview = r.preview
 			s.confirm = true
 			s.notice = ""
-		} else if r.kind == "backup" {
-			s.notice = a.tr("Backup created") + ": " + filepath.Base(r.path)
+		} else if r.kind == "backup" || r.kind == "import" {
+			if r.kind == "import" {
+				s.notice = "Backup imported. Review the copy before restoring. Local data is unchanged."
+			} else {
+				s.notice = a.tr("Backup created") + ": " + filepath.Base(r.path)
+			}
 			a.refreshBackups()
 			s.selected = filepath.Base(r.path)
 		} else if r.kind == "restore" {

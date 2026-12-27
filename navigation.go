@@ -55,6 +55,7 @@ func (a *workspace) changePage(page int) {
 		a.cancelStorage()
 	}
 	a.settings.resetRestore()
+	a.settings.fileResult = nil
 	a.settings.showCheck = false
 	a.settings.picker = backupPicker{}
 	a.library.exportOpen = false
@@ -81,7 +82,7 @@ func (a *workspace) changePage(page int) {
 }
 
 func (a *workspace) dialogOpen() bool {
-	return a.commands.open || a.shortcutsOpen || a.editor != nil || a.settings.confirm || a.settings.showCheck ||
+	return a.commands.open || a.shortcutsOpen || a.editor != nil || a.settings.fileResult != nil || a.settings.confirm || a.settings.showCheck ||
 		a.settings.picker.open || a.sessions.archive.confirm || a.library.exportOpen || a.library.retentionOpen || a.library.removal.open
 }
 

@@ -243,12 +243,32 @@ func (s *Store) readBackup(ctx context.Context, name string) (verifiedBackup, er
 	if e := privateDir(dir); e != nil {
 		return b, e
 	}
-	path := filepath.Join(dir, name)
+	return readVerifiedFile(ctx, filepath.Join(dir, name), nil)
+}
+
+// ImportBackup stores only the bytes that passed the normal restore checks.
+// The original file is opened once and never modified. A failed validation
+// cannot leave a visible backup or change any local database table.
+func (s *Store) ImportBackup(ctx context.Context, path string) (string, error) {
+	if !filepath.IsAbs(path) || !strings.EqualFold(filepath.Ext(path), ".json") {
+		return "", errors.New("choose a local JSON backup")
+	}
+	return writeLocalFile(ctx, filepath.Join(s.Dir, "backups"), importBackupPrefix, "json", func(w io.Writer) error {
+		_, err := readVerifiedFile(ctx, path, w)
+		return err
+	})
+}
+
+func readVerifiedFile(ctx context.Context, path string, dst io.Writer) (verifiedBackup, error) {
+	var b verifiedBackup
+	if err := ctx.Err(); err != nil {
+		return b, err
+	}
 	i, e := os.Lstat(path)
 	if e != nil {
 		return b, e
 	}
-	if !i.Mode().IsRegular() || i.Size() > maxBackupBytes {
+	if !i.Mode().IsRegular() || i.Size() <= 0 || i.Size() > maxBackupBytes {
 		return b, errors.New("invalid backup file")
 	}
 	f, e := os.Open(path)
@@ -266,7 +286,11 @@ func (s *Store) readBackup(ctx context.Context, name string) (verifiedBackup, er
 	// Identify exactly the bytes validated below, including trailing whitespace.
 	h := sha256.New()
 	reader := &io.LimitedReader{R: &contextReader{ctx: ctx, r: f}, N: maxBackupBytes + 1}
-	d := jsontext.NewDecoder(io.TeeReader(reader, h), storedJSONOptions)
+	var sink io.Writer = h
+	if dst != nil {
+		sink = io.MultiWriter(h, dst)
+	}
+	d := jsontext.NewDecoder(io.TeeReader(reader, sink), storedJSONOptions)
 	if e = decodeSnapshot(d, &b.Snapshot); e != nil {
 		return b, e
 	}
