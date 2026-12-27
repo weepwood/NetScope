@@ -71,6 +71,7 @@ func (a *workspace) changePage(page int) {
 	a.sessions.revoke()
 	if page == sessionPage || a.page == sessionPage {
 		a.sessions.tab = 0
+		a.sessions.discard, a.sessions.jumpToEvidence = nil, false
 		a.sessions.archive.discard()
 	}
 	if a.page == analysisPage || page == analysisPage {
@@ -83,7 +84,7 @@ func (a *workspace) changePage(page int) {
 
 func (a *workspace) dialogOpen() bool {
 	return a.commands.open || a.shortcutsOpen || a.editor != nil || a.settings.fileResult != nil || a.settings.confirm || a.settings.showCheck ||
-		a.settings.picker.open || a.sessions.archive.confirm || a.library.exportOpen || a.library.retentionOpen || a.library.removal.open
+		a.settings.picker.open || a.sessions.archive.confirm || a.sessions.discard != nil || a.library.exportOpen || a.library.retentionOpen || a.library.removal.open
 }
 
 func (a *workspace) shortcuts(c *ui.Context) {

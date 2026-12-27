@@ -42,11 +42,7 @@ func (a *workspace) expireArchivedSessions(ids []string) {
 	}
 	s := &a.sessions
 	if s.current != nil && slices.Contains(ids, s.current.ID) {
-		s.current, s.failedSave = nil, nil
-		s.notice = ""
-		if ar.detail == nil {
-			s.resetReport()
-		}
+		s.forgetCurrent()
 	}
 	// A worker may still be inspecting a row in the original slice.
 	expired := func(v journal.SavedSession) bool { return slices.Contains(ids, v.ID) }
@@ -140,9 +136,7 @@ func (a *workspace) removeArchived() {
 			ar.notice = "Saved session removed"
 		}
 		if s.current != nil && slices.ContainsFunc(deleted, func(v journal.SavedSession) bool { return v.ID == s.current.ID }) {
-			s.current, s.failedSave = nil, nil
-			s.notice = ""
-			s.resetReport()
+			s.forgetCurrent()
 		}
 	}
 	if err := a.library.db.submitOrError(job); err != nil {
@@ -174,8 +168,9 @@ func (a *workspace) sessionArchiveView(c *ui.Context) {
 		} else if ar.notice != "" {
 			ui.Text(c, a.tr(ar.notice)).FontSize(12).Bold()
 		}
-		if ui.SearchField(c.Key("session-search"), &ar.search).Label(a.tr("Search sessions")).Placeholder(a.tr("Search by origin, date, state or session ID")).MaxLength(256).Changed() {
+		if ui.SearchField(c.Key("session-search"), &ar.search).Label(a.tr("Search sessions")).Placeholder(a.tr("Search by origin, date, state or session ID")).MaxLength(256).Disabled(ar.loading && ar.ready).Changed() {
 			ar.page = 0
+			ar.scroll.Y = 0
 			a.filterArchive()
 		}
 		n := (len(ar.matches) + sessionsPerPage - 1) / sessionsPerPage
@@ -207,6 +202,10 @@ func (a *workspace) sessionArchiveView(c *ui.Context) {
 			return
 		case len(ar.matches) == 0:
 			ui.Text(c, a.tr("No matching sessions")).FontSize(12).TextColor(t.TextMuted)
+			if ui.Button(c, a.tr("Clear search")).Clicked() {
+				ar.search, ar.page, ar.scroll.Y = "", 0, 0
+				a.filterArchive()
+			}
 			return
 		}
 		start := ar.page * sessionsPerPage

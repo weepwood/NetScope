@@ -36,6 +36,8 @@ type sessionState struct {
 	count                              int
 	current                            *session.Session
 	failedSave                         *session.Session
+	discard                            *session.Session
+	memoryOnly, edited                 bool
 	scroll                             ui.ScrollState
 	jumpToEvidence                     bool
 	notice                             string
@@ -51,9 +53,36 @@ func (s *sessionState) revoke() {
 	s.confirmed = session.Config{}
 	s.user, s.password = "", ""
 }
+
+func (s *sessionState) saveFailed() bool {
+	return s.current != nil && s.current == s.failedSave
+}
+
+func (s *sessionState) forgetCurrent() {
+	s.current, s.failedSave, s.discard = nil, nil, nil
+	s.memoryOnly, s.edited, s.jumpToEvidence = false, false, false
+	s.notice, s.scroll.Y = "", 0
+	if s.archive.detail == nil {
+		s.resetReport()
+	}
+}
+
+func (a *workspace) closeCurrentSession() {
+	s := &a.sessions
+	if a.page != sessionPage || s.tab != 0 || s.current == nil || a.anyBusy() || a.closing {
+		return
+	}
+	s.revoke()
+	if s.memoryOnly || s.saveFailed() {
+		s.discard = s.current
+		return
+	}
+	s.forgetCurrent()
+}
+
 func (a *workspace) startSession() {
 	s := &a.sessions
-	if a.anyBusy() || a.closing {
+	if a.anyBusy() || a.closing || s.saveFailed() || s.discard != nil {
 		return
 	}
 	cfg := s.config()
@@ -72,10 +101,7 @@ func (a *workspace) startSession() {
 		return
 	}
 	s.revoke()
-	s.current, s.failedSave = nil, nil
-	s.scroll.Y = 0
-	s.resetReport()
-	s.notice = ""
+	s.forgetCurrent()
 	s.progress = "Connection"
 	s.count = 0
 	ctx, cancel := context.WithCancel(context.Background())
@@ -120,6 +146,7 @@ func (a *workspace) collectSession() {
 			}
 			s.current = e.result
 			s.failedSave = nil
+			s.memoryOnly, s.edited = true, false
 			if a.library.store != nil && !a.library.historyDisabled {
 				a.queueSessionSave()
 			} else {
@@ -133,7 +160,7 @@ func (a *workspace) collectSession() {
 }
 func (a *workspace) canRetrySessionSave() bool {
 	s := &a.sessions
-	return s.current != nil && s.current == s.failedSave && !a.library.historyDisabled && a.library.store != nil
+	return s.saveFailed() && !a.library.historyDisabled && a.library.store != nil && s.discard == nil
 }
 
 func (a *workspace) retrySessionSave() {
@@ -177,6 +204,7 @@ func (a *workspace) queueSessionSave() {
 			a.receipt(sessionPage, "Session not saved")
 		default:
 			s.notice = "Session saved"
+			s.memoryOnly = false
 		}
 	}
 	if err := a.library.db.submitOrError(job); err != nil {
@@ -196,6 +224,7 @@ func (a *workspace) sessionView(c *ui.Context) {
 	ui.Row(c).Padding(12, pageInset).Gap(8).Wrap().BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
 		if ui.Segmented(c.Key("session-tab"), &s.tab, a.tr("Current session"), a.tr("Saved sessions")).Label(a.tr("Session view")).Disabled(s.busy).Changed() {
 			s.revoke()
+			s.discard, s.jumpToEvidence = nil, false
 			s.archive.discard()
 			s.resetReport()
 		}
@@ -229,18 +258,25 @@ func (a *workspace) sessionView(c *ui.Context) {
 		s.authorized = false
 		s.confirmed = session.Config{}
 	}
-	if a.canRetrySessionSave() {
+	if s.saveFailed() {
 		ui.Row(c.Key("session-retry")).Gap(8).Padding(8, pageInset).AlignItems(ui.Center).Background(t.Surface).Children(func() {
-			ui.Text(c, a.tr("Save failed. Retry with this report before running a new session.")).FontSize(12).TextColor(t.Warning).Grow(1).MinWidth(0)
-			if ui.Button(c, a.tr("Retry save")).Disabled(locked).Clicked() {
+			ui.Text(c, a.tr("Save failed. Retry or discard this report before starting another session.")).FontSize(12).TextColor(t.Warning).Grow(1).MinWidth(0)
+			if ui.Button(c, a.tr("Retry save")).Disabled(locked || !a.canRetrySessionSave()).Clicked() {
 				a.retrySessionSave()
+			}
+			if ui.Button(c, a.tr("Discard…")).Disabled(locked).Clicked() {
+				a.closeCurrentSession()
 			}
 		})
 	}
+	before := s.config()
 	ui.Scroll(c.Key("session-scroll")).TrackScroll(&s.scroll).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
 		ui.Column(c).Padding(14).Gap(9).Border(1, t.Border).Radius(cardRadius).Background(t.Surface).Children(func() {
 			ui.Text(c, a.tr("Diagnostic plan")).FontSize(16).Bold()
-			ui.TextInput(c.Key("session-target"), &s.target).Label(a.tr("Target URL")).Placeholder("https://host/path").MaxLength(4096).Disabled(locked)
+			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+				ui.Text(c, a.tr("Target URL")).FontSize(11).Width(104).TextColor(t.TextMuted)
+				ui.TextInput(c.Key("session-target"), &s.target).Label(a.tr("Target URL")).Placeholder("https://host/path").MaxLength(4096).Grow(1).MinWidth(0).Disabled(locked)
+			})
 			ui.Row(c).Gap(8).Wrap().Children(func() {
 				ui.Text(c, a.tr("Address family")).FontSize(11)
 				ui.Segmented(c.Key("session-family"), &s.family, a.tr("Auto"), "IPv4", "IPv6").Label(a.tr("Address family")).Disabled(locked)
@@ -267,8 +303,15 @@ func (a *workspace) sessionView(c *ui.Context) {
 			if s.route && !nativeRouteAvailable {
 				ui.Text(c, a.tr("Native ICMP routes are unavailable on Windows.")).FontSize(11).TextColor(t.TextMuted)
 			}
-			if ui.TextInput(c.Key("session-proxy"), &s.proxy).Label(a.tr("Optional proxy")).Placeholder("http://localhost:8080").MaxLength(512).Disabled(locked || s.http3).Changed() {
-				s.revoke()
+			if !s.http3 {
+				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+					ui.Text(c, a.tr("Optional proxy")).FontSize(11).Width(104).TextColor(t.TextMuted)
+					if ui.TextInput(c.Key("session-proxy"), &s.proxy).Label(a.tr("Optional proxy")).Placeholder("http://localhost:8080").MaxLength(512).Grow(1).MinWidth(0).Disabled(locked).Changed() {
+						s.revoke()
+					}
+				})
+			} else {
+				ui.Text(c, a.tr("HTTP/3 needs HTTPS. Proxy and SSE are unavailable for this plan.")).FontSize(11).TextColor(t.TextMuted)
 			}
 			if s.proxy != "" {
 				ui.Row(c).Gap(8).Children(func() {
@@ -276,13 +319,21 @@ func (a *workspace) sessionView(c *ui.Context) {
 					ui.TextInput(c.Key("session-password"), &s.password).Label(a.tr("Password")).Placeholder(a.tr("Password")).Password().Grow(1).MaxLength(255).Disabled(locked)
 				})
 			}
+			cfg := s.config()
+			if before != cfg {
+				s.authorized, s.confirmed = false, session.Config{}
+				s.edited = s.current != nil
+				if !s.saveFailed() {
+					s.notice = ""
+				}
+			}
 			ui.Text(c, a.tr("Sequential: connection → optional TCP → optional route → optional HTTP/SSE/HTTP3. Up to 180 s; protocol uses system address selection.")).FontSize(11).TextColor(t.TextMuted)
 			ui.Text(c, a.tr("Only authorized targets. No redirect, upload, query or payload retention. Routes: 10 hops × 3; protocol: 1 MiB per route.")).FontSize(11).TextColor(t.TextMuted)
 			ui.Row(c).Gap(8).Wrap().Children(func() {
-				if !locked {
-					if ui.Checkbox(c.Key("session-confirm"), &s.authorized, a.tr("I authorize this exact session plan")).Changed() {
+				if !s.busy {
+					if ui.Checkbox(c.Key("session-confirm"), &s.authorized, a.tr("I authorize this exact session plan")).Disabled(locked || s.saveFailed()).Changed() {
 						if s.authorized {
-							s.confirmed = s.config()
+							s.confirmed = cfg
 						} else {
 							s.confirmed = session.Config{}
 						}
@@ -293,14 +344,14 @@ func (a *workspace) sessionView(c *ui.Context) {
 					if ui.Button(c, a.tr("Cancel session")).Disabled(s.canceling).Clicked() {
 						s.stop()
 					}
-				} else if ui.PrimaryButton(c, a.tr("Run session")).Disabled(locked || !s.authorized || s.confirmed != s.config()).Clicked() {
+				} else if ui.PrimaryButton(c, a.tr("Run session")).Disabled(locked || s.saveFailed() || !s.authorized || s.confirmed != cfg).Clicked() {
 					a.startSession()
 				}
 			})
 			if s.busy {
 				ui.Textf(c, a.tr("Running: %s · %d observations"), a.tr(s.progress), s.count).FontSize(12).TextColor(t.Accent)
 			}
-			if s.notice != "" && !(s.notice == "Session not saved" && a.canRetrySessionSave()) {
+			if s.notice != "" && !(s.notice == "Session not saved" && s.saveFailed()) {
 				ui.Text(c, a.tr(s.notice)).FontSize(11).TextColor(t.TextMuted)
 			}
 		})
@@ -308,6 +359,36 @@ func (a *workspace) sessionView(c *ui.Context) {
 			a.sessionReport(c, *s.current)
 		}
 	})
+	if s.discard != nil {
+		a.discardSessionDialog(c)
+	}
+}
+
+func (a *workspace) discardSessionDialog(c *ui.Context) {
+	s := &a.sessions
+	open := true
+	ui.Modal(c.Key("discard-current-session"), &open, func() {
+		ui.Column(c).Width(412).MaxWidthPercent(95).Gap(12).Children(func() {
+			ui.Text(c, a.tr("Discard unsaved report?")).FontSize(17).Bold()
+			ui.Text(c, a.tr("This copy is only in memory. Discarding it cannot be undone. Saved sessions and the current plan will stay.")).FontSize(13)
+			ui.Row(c).Gap(8).Children(func() {
+				ui.Spacer(c)
+				if ui.Button(c, a.tr("Keep report")).Clicked() {
+					open = false
+				}
+				if ui.Button(c, a.tr("Discard report")).TextColor(c.Theme().Danger).Disabled(a.anyBusy() || a.closing || s.current != s.discard).Clicked() {
+					if s.saveFailed() && a.library.problem == "Session not saved" {
+						a.library.problem = ""
+					}
+					s.forgetCurrent()
+					open = false
+				}
+			})
+		})
+	})
+	if !open || s.current != s.discard {
+		s.discard = nil
+	}
 }
 
 func (a *workspace) sessionReport(c *ui.Context, r session.Session) {
@@ -319,6 +400,9 @@ func (a *workspace) sessionReport(c *ui.Context, r session.Session) {
 		s.jumpToEvidence = false
 	}
 	panel.Children(func() {
+		if s.tab == 0 && s.edited {
+			ui.Text(c, a.tr(earlierReport)).FontSize(12).Bold().TextColor(t.Warning)
+		}
 		ui.Row(c).Gap(8).Wrap().Children(func() {
 			ui.Text(c, a.tr("Session evidence")).FontSize(16).Bold().Grow(1)
 			a.statusText(c, r.State)
@@ -327,6 +411,9 @@ func (a *workspace) sessionReport(c *ui.Context, r session.Session) {
 			}
 			if ui.Button(c, a.tr("Reuse saved plan")).Disabled(a.anyBusy() || a.closing).Clicked() {
 				a.reuseSessionPlan(r.Plan)
+			}
+			if s.tab == 0 && !s.saveFailed() && ui.Button(c, a.tr("Close report")).Disabled(a.anyBusy() || a.closing).Clicked() {
+				a.closeCurrentSession()
 			}
 		})
 		ui.Text(c, r.Plan.Origin+" · "+r.Plan.Family+" · "+ms(r.Duration)).FontSize(12).Bold()
@@ -629,6 +716,7 @@ func (a *workspace) reuseSessionPlan(p session.Plan) {
 	s.revoke()
 	s.tab = 0
 	s.scroll.Y = 0
+	s.edited, s.jumpToEvidence = s.current != nil, false
 	s.archive.discard()
 	s.resetReport()
 	s.target = p.Origin

@@ -65,6 +65,13 @@ func (a *workspace) applyPreferenceChanges(previous *journal.Preferences) {
 	a.advanced.keepPrevious = a.prefs.SaveHistory
 	if !a.prefs.SaveHistory {
 		a.history = nil
+		if a.sessions.saveFailed() {
+			a.sessions.memoryOnly = true
+			a.sessions.notice = "Session kept in memory only"
+			if a.library.problem == "Session not saved" {
+				a.library.problem = ""
+			}
+		}
 		a.sessions.failedSave = nil
 		a.library.scheduler.PauseAll()
 		for i := range a.advanced.results {

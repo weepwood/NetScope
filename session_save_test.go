@@ -107,3 +107,98 @@ func TestLateSessionSaveReportsRetention(t *testing.T) {
 		t.Fatal("expired result survived retention", len(saved), err)
 	}
 }
+
+func TestFailedSessionRequiresExplicitDiscard(t *testing.T) {
+	a := libraryWorkspace(t)
+	a.navigate(sessionPage)
+	s := &a.sessions
+	r := archivedFixture(12)
+	s.current, s.failedSave, s.memoryOnly = &r, &r, true
+	s.notice, a.library.problem = "Session not saved", "Session not saved"
+	s.target = "https://next.test"
+	s.confirmed, s.authorized = s.config(), true
+	a.startSession()
+	if s.busy || s.current != &r || !a.canRetrySessionSave() {
+		t.Fatal("failed report replaced")
+	}
+	tt := ui.NewTester(a.view, 800, 560)
+	click := func(key string) {
+		t.Helper()
+		if err := tt.Click(key); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	click("Discard…")
+	if !a.dialogOpen() || !tt.HasText("Discard unsaved report?") || s.authorized || a.canRetrySessionSave() {
+		t.Fatal("missing review", tt.Texts())
+	}
+	captureAdvanced(t, tt, "p15-session-discard")
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if s.current != &r || !a.canRetrySessionSave() || a.dialogOpen() {
+		t.Fatal("dismiss lost report")
+	}
+	click("Discard…")
+	click("Keep report")
+	if s.current != &r || !a.canRetrySessionSave() || a.library.problem != "Session not saved" {
+		t.Fatal("keep report did not preserve retry")
+	}
+	click("Discard…")
+	click("Discard report")
+	if s.current != nil || a.canRetrySessionSave() || a.library.problem != "" || s.notice != "" || a.anyBusy() || s.target != "https://next.test" || s.authorized {
+		t.Fatal("discard leaked state or started a task")
+	}
+}
+
+func TestSessionPlanChangesAndMemoryOnlyClose(t *testing.T) {
+	a := libraryWorkspace(t)
+	a.navigate(sessionPage)
+	s := &a.sessions
+	r := archivedFixture(7)
+	s.target = r.Plan.Origin
+	s.current, s.memoryOnly = &r, true
+	s.notice = "Session kept in memory only"
+	tt := ui.NewTester(a.view, 800, 560)
+	if err := tt.Click("Skip TCP samples"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !s.edited || s.current != &r || !tt.HasText(earlierReport) {
+		t.Fatal(tt.Texts())
+	}
+	tt.Key(0, ui.KeyF4)
+	tt.Frame()
+	if s.scroll.Y <= 1 {
+		t.Fatal("evidence not shown")
+	}
+	if err := tt.Click("Close report"); err != nil || !a.dialogOpen() {
+		t.Fatal(err, tt.Texts())
+	}
+	a.navigate(0)
+	a.navigate(sessionPage)
+	if a.dialogOpen() || s.current != &r {
+		t.Fatal("confirmation survived navigation or dropped the report")
+	}
+	a.reuseSessionPlan(archivedFixture(8).Plan)
+	if !s.edited || s.current != &r || s.authorized || s.scroll.Y != 0 {
+		t.Fatal("reused plan detached the memory report")
+	}
+	s.memoryOnly = false
+	target := s.target
+	a.closeCurrentSession()
+	if s.current != nil || s.discard != nil || s.edited || s.target != target {
+		t.Fatal("archived copy not closed")
+	}
+}
+
+func TestSessionArchiveClearUnmatchedSearch(t *testing.T) {
+	a, tt := archiveUI(t, 2)
+	ar := &a.sessions.archive
+	ar.search = "no-such-session"
+	a.filterArchive()
+	tt.Frame()
+	if err := tt.Click("Clear search"); err != nil || len(ar.matches) != 2 || ar.page != 0 || ar.search != "" || a.anyBusy() {
+		t.Fatal(err, tt.Texts())
+	}
+}
