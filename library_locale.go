@@ -2,6 +2,8 @@ package main
 
 func init() {
 	for key, value := range map[string]string{
+		"No pending changes to the session report or settings.": "会话报告和设置均无待保存的更改。",
+		"Quit": "退出",
 		"Starting another session replaces the report in memory.":                "开始下一次会话将替换内存中的这份报告。",
 		"The unsaved session report is not in the safety backup.":                "安全备份不会包含尚未保存的会话报告。",
 		"Discard this report when restoring":                                     "恢复时放弃这份会话报告",

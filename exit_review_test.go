@@ -86,6 +86,35 @@ func TestCloseReviewProtectsUnsavedState(t *testing.T) {
 	}
 }
 
+func TestCloseReviewUpdatesOnSaveCompletion(t *testing.T) {
+	a := libraryWorkspace(t)
+	s := &a.settings
+	s.initialized, s.saving = true, true
+	s.draft = a.prefs
+	s.draft.Theme = 1
+	quits := 0
+	d := &desktop{desktopProfile: desktopProfile{state: a}, quit: func() { quits++ }}
+	d.requestClose(&mygo.CloseEvent{})
+	tt := ui.NewTester(d.view, 800, 560)
+	if !tt.HasText("Local changes are being saved.") || tt.HasText("Review settings") {
+		t.Fatal(tt.Texts())
+	}
+	s.saveProblem()
+	tt.Frame()
+	if !tt.HasText("Review settings") || !tt.HasText("Quit anyway") {
+		t.Fatal("failed save hidden", tt.Texts())
+	}
+	a.saveSettings()
+	waitDB(t, a)
+	tt.Frame()
+	if !tt.HasText("No pending changes") || tt.HasText("Quit anyway") || tt.HasText("Review settings") || quits != 0 {
+		t.Fatal("save completed but stale warning or unwanted quit", tt.Texts())
+	}
+	if err := tt.Click("Quit"); err != nil || quits != 1 {
+		t.Fatal(err, tt.Texts())
+	}
+}
+
 func TestRestoreDoesNotSilentlyDiscardMemoryReport(t *testing.T) {
 	a, _ := backupWorkspace(t)
 	r := archivedFixture(12)

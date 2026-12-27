@@ -40,11 +40,17 @@ func (d *desktop) exitView(c *ui.Context) {
 	ui.Modal(c.Key("exit-review"), &d.exitReview, func() {
 		ui.Column(c).Width(430).MaxWidthPercent(94).Gap(12).Children(func() {
 			ui.Text(c, a.tr("Quit NetScope?")).FontSize(18).Bold()
-			if a.sessions.saving || a.settings.saving {
+			saving := a.sessions.saving || a.settings.saving
+			if saving {
 				ui.Text(c, a.tr("Local changes are being saved. Check the result before quitting.")).FontSize(13).TextColor(t.Warning)
 			}
 			report := a.sessions.unsaved() && !a.sessions.saving
 			draft := a.settingsChanged() && !a.settings.saving
+			quitLabel, quitColor := a.tr("Quit anyway"), t.Danger
+			if !saving && !draft && !report {
+				ui.Text(c, a.tr("No pending changes to the session report or settings.")).FontSize(13).TextColor(t.Success)
+				quitLabel, quitColor = a.tr("Quit"), t.Text
+			}
 			if report {
 				ui.Text(c, a.tr("The current session report is only in memory. Closing will discard it.")).FontSize(13)
 			}
@@ -69,7 +75,7 @@ func (d *desktop) exitView(c *ui.Context) {
 				if ui.PrimaryButton(c, a.tr("Keep working")).Clicked() {
 					d.exitReview = false
 				}
-				if ui.Button(c, a.tr("Quit anyway")).TextColor(t.Danger).Disabled(d.exitApproved).Clicked() {
+				if ui.Button(c, quitLabel).TextColor(quitColor).Disabled(d.exitApproved).Clicked() {
 					d.exitApproved = true
 					d.quit()
 				}
