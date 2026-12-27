@@ -28,6 +28,7 @@ type journalResult struct {
 // Result callbacks are only invoked by collect on the UI thread.
 type journalWorker struct {
 	store   *journal.Store
+	onWrite func() // UI thread only, invalidates reviews before applying the result
 	jobs    chan journalJob
 	results chan journalResult
 	stop    chan struct{}
@@ -128,6 +129,9 @@ func (w *journalWorker) collect() bool {
 				w.writes--
 			}
 			w.mu.Unlock()
+			if r.job.write && w.onWrite != nil {
+				w.onWrite()
+			}
 			if r.job.apply != nil {
 				r.job.apply(r.value, r.err)
 			}

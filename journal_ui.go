@@ -57,21 +57,28 @@ func (a *workspace) manualBusy() bool {
 }
 func (a *workspace) monitorBusy() bool { return a.library.scheduler.Active() != 0 }
 func (a *workspace) anyBusy() bool     { return a.manualBusy() || a.monitorBusy() }
-func (l *libraryState) init(s *journal.Store) {
-	oldStore := l.store
-	if l.db == nil || oldStore != s {
+func (l *libraryState) attachStore(s *journal.Store) {
+	if l.db == nil || l.store != s {
 		l.closeDB()
 		if s != nil {
 			l.db = newJournalWorker(s)
+			// The SQLite revision used by export and cleanup covers all tables.
+			// Refresh on the next history visit even after a settings, preset
+			// or session write. Rolled-back writes can also advance total_changes.
+			l.db.onWrite = func() { l.dirty = true }
 		} else {
 			l.db = nil
 		}
 	}
 	l.store = s
-
 	l.interval = "60"
 	l.slow = "1000"
 	l.dirty = true
+	l.nextPrune = time.Now().Add(time.Hour)
+}
+
+func (l *libraryState) init(s *journal.Store) {
+	l.attachStore(s)
 	if s == nil {
 		return
 	}
@@ -93,7 +100,6 @@ func (l *libraryState) init(s *journal.Store) {
 			l.retentionChoice = i
 		}
 	}
-	l.nextPrune = time.Now().Add(time.Hour)
 	if len(l.tasks) > 0 {
 		l.selectedTask = l.tasks[0].ID
 	}
@@ -112,20 +118,7 @@ type libraryInitSnapshot struct {
 }
 
 func (l *libraryState) initAsync(store *journal.Store, done func(journal.Preferences, error)) {
-	old := l.store
-	if l.db == nil || old != store {
-		l.closeDB()
-		if store != nil {
-			l.db = newJournalWorker(store)
-		} else {
-			l.db = nil
-		}
-	}
-	l.store = store
-	l.interval = "60"
-	l.slow = "1000"
-	l.dirty = true
-	l.nextPrune = time.Now().Add(time.Hour)
+	l.attachStore(store)
 	if store == nil {
 		if done != nil {
 			done(journal.DefaultPreferences(), errors.New("local database unavailable"))

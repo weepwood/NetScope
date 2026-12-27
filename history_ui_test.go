@@ -345,3 +345,41 @@ func TestHistoryExportCountsOnlyFromDialog(t *testing.T) {
 		t.Fatal("new export must distinguish full records from the previous summary", tt.Texts())
 	}
 }
+
+func TestHistoryReviewReloadsAfterMetadataWrites(t *testing.T) {
+	for _, method := range []string{"preferences", "preset", "session"} {
+		t.Run(method, func(t *testing.T) {
+			a := historyFixture(t, 2)
+			l := &a.library
+			switch method {
+			case "preferences":
+				a.navigate(14)
+				a.settings.draft = journal.DefaultPreferences()
+				a.settings.draft.Theme = 2
+				a.saveSettings()
+			case "preset":
+				a.navigate(analysisPage)
+				a.analysis.name = "Test"
+				a.analysis.origin = "https://fixture.test"
+				a.savePreset()
+			case "session":
+				a.navigate(sessionPage)
+				v := archivedFixture(1)
+				a.sessions.busy = true
+				a.sessions.events = make(chan sessionEvent, 1)
+				a.sessions.events <- sessionEvent{result: &v}
+				a.collectSession()
+			}
+			waitDB(t, a)
+			a.navigate(1)
+			a.service(time.Now())
+			waitDB(t, a)
+			l.exportOpen = true
+			a.startExport("json")
+			waitStorage(t, a)
+			if l.exportPath == "" || l.exportCount != 2 {
+				t.Fatalf("first export after %s failed: %s %s", method, l.notice, l.problem)
+			}
+		})
+	}
+}
