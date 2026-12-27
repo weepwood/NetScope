@@ -68,10 +68,14 @@ func readRecords(ctx context.Context, db dbQuery, f Filter, limit int) ([]Record
 	}
 	defer rows.Close()
 	var out []Record
+	var d recordScanner
+	var r Record
 	for rows.Next() {
-		r, err := scan(rows)
-		if err != nil {
+		if err := d.scan(rows, &r); err != nil {
 			return nil, err
+		}
+		if out == nil {
+			out = make([]Record, 0, min(limit, PageSize+1))
 		}
 		out = append(out, r)
 	}

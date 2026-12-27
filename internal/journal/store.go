@@ -344,17 +344,26 @@ func anomaly(ctx context.Context, tx *sql.Tx, r *Record, slow int) error {
 
 const columns = "id,at_ms,kind,target,route,state,task_id,latency_ms,http_status,attempts,success,note,anomaly"
 
-func scan(rows *sql.Rows) (Record, error) {
-	var r Record
-	var at int64
-	var latency sql.NullFloat64
-	e := rows.Scan(&r.ID, &at, &r.Kind, &r.Target, &r.Route, &r.State, &r.TaskID, &latency, &r.HTTPStatus, &r.Attempts, &r.Success, &r.Note, &r.Anomaly)
-	r.At = time.UnixMilli(at)
-	if latency.Valid {
-		r.LatencyMS = &latency.Float64
-	}
-	return r, e
+// One scanner belongs to a single cursor. Only the scratch SQL values are
+// reused. Any non-null duration must outlive this scan independently.
+type recordScanner struct {
+	at      int64
+	latency sql.NullFloat64
 }
+
+func (d *recordScanner) scan(rows *sql.Rows, r *Record) error {
+	if err := rows.Scan(&r.ID, &d.at, &r.Kind, &r.Target, &r.Route, &r.State, &r.TaskID, &d.latency, &r.HTTPStatus, &r.Attempts, &r.Success, &r.Note, &r.Anomaly); err != nil {
+		return err
+	}
+	r.At = time.UnixMilli(d.at)
+	r.LatencyMS = nil
+	if d.latency.Valid {
+		ms := d.latency.Float64
+		r.LatencyMS = &ms
+	}
+	return nil
+}
+
 func (s *Store) Query(ctx context.Context, f Filter) ([]Record, error) {
 	limit := f.Limit
 	if limit <= 0 {
@@ -398,10 +407,11 @@ func (s *Store) LatestTasks(ctx context.Context) (map[int64]Record, error) {
 	}
 	defer rows.Close()
 	out := map[int64]Record{}
+	var d recordScanner
+	var r Record
 	for rows.Next() {
-		r, e := scan(rows)
-		if e != nil {
-			return nil, e
+		if err := d.scan(rows, &r); err != nil {
+			return nil, err
 		}
 		out[r.TaskID] = r
 	}

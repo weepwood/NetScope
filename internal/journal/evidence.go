@@ -50,9 +50,10 @@ func (s *Store) RecordsByID(ctx context.Context, ids []int64) ([]Record, error) 
 	defer rows.Close()
 	out := make([]Record, len(ids))
 	n := 0
+	var d recordScanner
+	var r Record
 	for rows.Next() {
-		r, err := scan(rows)
-		if err != nil {
+		if err := d.scan(rows, &r); err != nil {
 			return nil, err
 		}
 		out[index[r.ID]] = r

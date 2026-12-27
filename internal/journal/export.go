@@ -153,15 +153,16 @@ func (s *Store) ExportHistory(ctx context.Context, format string, f ExportSelect
 		defer rows.Close()
 		err = encodeRecords(w, format, func(emit func(*Record) error) error {
 			count := 0
+			var d recordScanner
+			var r Record
 			for rows.Next() {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				r, err := scan(rows)
-				if err != nil {
+				if err := d.scan(rows, &r); err != nil {
 					return err
 				}
-				if err = emit(&r); err != nil {
+				if err := emit(&r); err != nil {
 					return err
 				}
 				count++

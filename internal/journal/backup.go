@@ -71,7 +71,7 @@ func (b Snapshot) validate() error {
 		return e
 	}
 	tasks := map[int64]bool{}
-	records := map[int64]bool{}
+	records := make(map[int64]bool, len(b.Records))
 	for _, t := range b.Tasks {
 		if e := validateTask(t); e != nil {
 			return e
@@ -182,13 +182,13 @@ func readSnapshot(ctx context.Context, tx *sql.Tx) (Snapshot, error) {
 	if e != nil {
 		return b, e
 	}
+	var d recordScanner
 	for rows.Next() {
-		r, e := scan(rows)
-		if e != nil {
+		b.Records = append(b.Records, Record{})
+		if e := d.scan(rows, &b.Records[len(b.Records)-1]); e != nil {
 			rows.Close()
 			return b, e
 		}
-		b.Records = append(b.Records, r)
 	}
 	e = rows.Err()
 	rows.Close()
