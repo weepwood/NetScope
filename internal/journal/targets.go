@@ -2,7 +2,6 @@ package journal
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"net"
 	"net/url"
@@ -61,11 +60,7 @@ func validatePreset(p TargetPreset) error {
 	return nil
 }
 
-type presetQuery interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}
-
-func readPresets(ctx context.Context, q presetQuery) ([]TargetPreset, error) {
+func readPresets(ctx context.Context, q dbQuery) ([]TargetPreset, error) {
 	rows, e := q.QueryContext(ctx, "SELECT id,name,origin,family,deadline FROM target_presets ORDER BY id DESC LIMIT ?", MaxTargets+1)
 	if e != nil {
 		return nil, e

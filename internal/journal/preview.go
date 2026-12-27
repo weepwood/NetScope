@@ -3,7 +3,6 @@ package journal
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"errors"
 	"time"
 )
@@ -38,11 +37,7 @@ func (s *Store) RestorePreview(ctx context.Context, preview BackupPreview) (stri
 	return s.restore(ctx, preview.Name, &preview)
 }
 
-type rowQuery interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}
-
-func (b verifiedBackup) preview(ctx context.Context, q rowQuery, name string, now time.Time) (BackupPreview, error) {
+func (b verifiedBackup) preview(ctx context.Context, q dbQuery, name string, now time.Time) (BackupPreview, error) {
 	p := BackupPreview{
 		Name: name, Schema: b.Schema, Created: b.Created.UTC(), Retention: b.Retention,
 		SaveHistory: b.Preferences.SaveHistory, digest: b.digest,

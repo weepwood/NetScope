@@ -37,6 +37,13 @@ type Filter struct {
 	BeforeID            int64
 	Limit               int
 }
+
+// dbQuery is shared by pooled reads and consistent transaction snapshots.
+type dbQuery interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
 type Store struct {
 	db  *sql.DB
 	Dir string

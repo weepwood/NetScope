@@ -50,7 +50,7 @@ func decodeSession(id string, at int64, raw string) (session.Session, error) {
 	}
 	return s, nil
 }
-func readSessions(ctx context.Context, q presetQuery) ([]session.Session, error) {
+func readSessions(ctx context.Context, q dbQuery) ([]session.Session, error) {
 	rows, e := q.QueryContext(ctx, "SELECT id,at_ms,evidence FROM sessions ORDER BY at_ms DESC,id DESC LIMIT ?", session.MaxSessions+1)
 	if e != nil {
 		return nil, e

@@ -129,7 +129,7 @@ func (b Snapshot) validate() error {
 func (s *Store) snapshot(ctx context.Context) (Snapshot, error) {
 	// The application owns an instance lock. A read transaction ensures the
 	// snapshot is internally consistent even if another database client writes.
-	b := Snapshot{Schema: 4, Created: time.Now(), Preferences: DefaultPreferences()}
+	b := Snapshot{Schema: 4, Created: time.Now()}
 	tx, e := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if e != nil {
 		return b, e
@@ -138,40 +138,11 @@ func (s *Store) snapshot(ctx context.Context) (Snapshot, error) {
 	if e = tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='retention_days'").Scan(&b.Retention); e != nil {
 		return b, e
 	}
-	rows, e := tx.QueryContext(ctx, "SELECT key,value FROM settings WHERE key IN ('language','theme','probe_count','deadline','save_history')")
+	b.Preferences, e = readPreferences(ctx, tx)
 	if e != nil {
 		return b, e
 	}
-	for rows.Next() {
-		var k string
-		var v int
-		if e = rows.Scan(&k, &v); e != nil {
-			rows.Close()
-			return b, e
-		}
-		switch k {
-		case "language":
-			b.Preferences.Language = v
-		case "theme":
-			b.Preferences.Theme = v
-		case "probe_count":
-			b.Preferences.ProbeCount = v
-		case "deadline":
-			b.Preferences.Deadline = v
-		case "save_history":
-			if v != 0 && v != 1 {
-				rows.Close()
-				return b, errors.New("invalid preference")
-			}
-			b.Preferences.SaveHistory = v == 1
-		}
-	}
-	e = rows.Err()
-	rows.Close()
-	if e != nil {
-		return b, e
-	}
-	rows, e = tx.QueryContext(ctx, "SELECT id,name,kind,target,interval_sec,slow_ms FROM tasks ORDER BY id LIMIT ?", MaxTasks+1)
+	rows, e := tx.QueryContext(ctx, "SELECT id,name,kind,target,interval_sec,slow_ms FROM tasks ORDER BY id LIMIT ?", MaxTasks+1)
 	if e != nil {
 		return b, e
 	}
@@ -187,6 +158,16 @@ func (s *Store) snapshot(ctx context.Context) (Snapshot, error) {
 	rows.Close()
 	if e != nil {
 		return b, e
+	}
+	var count int
+	if e = tx.QueryRowContext(ctx, "SELECT count(*) FROM records").Scan(&count); e != nil {
+		return b, e
+	}
+	if count > MaxRecords {
+		return b, errors.New("too many records to back up")
+	}
+	if count > 0 {
+		b.Records = make([]Record, 0, count)
 	}
 	rows, e = tx.QueryContext(ctx, "SELECT "+columns+" FROM records ORDER BY id LIMIT ?", MaxRecords+1)
 	if e != nil {
@@ -223,42 +204,9 @@ func (s *Store) Backup(ctx context.Context) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	dir := filepath.Join(s.Dir, "backups")
-	if e = privateDir(dir); e != nil {
-		return "", e
-	}
-	f, e := os.CreateTemp(dir, "netscope-"+time.Now().Format("20060102-150405")+"-*.tmp")
-	if e != nil {
-		return "", e
-	}
-	path := f.Name()
-	defer os.Remove(path)
-	enc := json.NewEncoder(&backupWriter{ctx: ctx, w: f, left: maxBackupBytes})
-	if e = enc.Encode(b); e != nil {
-		f.Close()
-		return "", e
-	}
-	info, e := f.Stat()
-	if e != nil || info.Size() > maxBackupBytes {
-		f.Close()
-		return "", errors.New("backup exceeds size limit")
-	}
-	if e = f.Sync(); e != nil {
-		f.Close()
-		return "", e
-	}
-	if e = f.Close(); e != nil {
-		return "", e
-	}
-	final := strings.TrimSuffix(path, ".tmp") + ".json"
-	// The random temporary filename makes a collision unlikely; Link prevents overwrite.
-	if e = ctx.Err(); e != nil {
-		return "", e
-	}
-	if e = os.Link(path, final); e != nil {
-		return "", e
-	}
-	return final, nil
+	return writeLocalFile(ctx, filepath.Join(s.Dir, "backups"), "json", func(w io.Writer) error {
+		return encodeSnapshot(&backupWriter{ctx: ctx, w: w, left: maxBackupBytes}, b)
+	})
 }
 func (s *Store) Backups() ([]string, error) {
 	dir := filepath.Join(s.Dir, "backups")
@@ -396,8 +344,13 @@ func (s *Store) restore(ctx context.Context, name string, preview *BackupPreview
 		}
 		maxTaskID = max(maxTaskID, t.ID)
 	}
+	stmt, e := tx.PrepareContext(ctx, "INSERT INTO records("+columns+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
+	if e != nil {
+		return safety, e
+	}
+	defer stmt.Close()
 	for _, r := range b.Records {
-		if _, e = tx.ExecContext(ctx, "INSERT INTO records(id,at_ms,kind,target,route,state,task_id,latency_ms,http_status,attempts,success,note,anomaly) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", r.ID, r.At.UnixMilli(), r.Kind, r.Target, r.Route, r.State, r.TaskID, r.LatencyMS, r.HTTPStatus, r.Attempts, r.Success, r.Note, r.Anomaly); e != nil {
+		if _, e = stmt.ExecContext(ctx, r.ID, r.At.UnixMilli(), r.Kind, r.Target, r.Route, r.State, r.TaskID, r.LatencyMS, r.HTTPStatus, r.Attempts, r.Success, r.Note, r.Anomaly); e != nil {
 			return safety, e
 		}
 		maxTaskID = max(maxTaskID, r.TaskID)

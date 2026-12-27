@@ -1,11 +1,11 @@
 package journal
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -32,10 +32,10 @@ func csvSafe(s string) string {
 	}
 	return s
 }
-func markdownSafe(s string) string {
-	s = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\\", "\\\\", "|", "\\|", "\r", " ", "\n", " ", "[", "\\[", "]", "\\]", "*", "\\*", "`", "\\`").Replace(s)
-	return s
-}
+
+var markdownEscape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\\", "\\\\", "|", "\\|", "\r", " ", "\n", " ", "[", "\\[", "]", "\\]", "*", "\\*", "`", "\\`")
+
+func markdownSafe(s string) string { return markdownEscape.Replace(s) }
 func Encode(w io.Writer, format string, records []Record) error {
 	switch format {
 	case "json":
@@ -83,27 +83,7 @@ func (s *Store) Export(format string, records []Record) (string, error) {
 	if format != "json" && format != "csv" && format != "md" {
 		return "", fmt.Errorf("unsupported format")
 	}
-	dir := filepath.Join(s.Dir, "exports")
-	if e := os.MkdirAll(dir, 0700); e != nil {
-		return "", e
-	}
-	info, e := os.Lstat(dir)
-	if e != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return "", fmt.Errorf("invalid export directory")
-	}
-	f, e := os.CreateTemp(dir, "netscope-"+time.Now().Format("20060102-150405")+"-*."+format)
-	if e != nil {
-		return "", e
-	}
-	path := f.Name()
-	if e = Encode(f, format, records); e != nil {
-		f.Close()
-		os.Remove(path)
-		return "", e
-	}
-	if e = f.Close(); e != nil {
-		os.Remove(path)
-		return "", e
-	}
-	return path, nil
+	return writeLocalFile(context.Background(), filepath.Join(s.Dir, "exports"), format, func(w io.Writer) error {
+		return Encode(w, format, records)
+	})
 }

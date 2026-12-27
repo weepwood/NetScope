@@ -32,8 +32,12 @@ func sqliteURI(path, mode string) string {
 	return (&url.URL{Scheme: "file", Path: path, RawQuery: "mode=" + mode}).String()
 }
 func (s *Store) Preferences(ctx context.Context) (Preferences, error) {
+	return readPreferences(ctx, s.db)
+}
+
+func readPreferences(ctx context.Context, q dbQuery) (Preferences, error) {
 	p := DefaultPreferences()
-	rows, e := s.db.QueryContext(ctx, "SELECT key,value FROM settings WHERE key IN ('language','theme','probe_count','deadline','save_history')")
+	rows, e := q.QueryContext(ctx, "SELECT key,value FROM settings WHERE key IN ('language','theme','probe_count','deadline','save_history')")
 	if e != nil {
 		return p, e
 	}
