@@ -39,7 +39,7 @@ func (a *workspace) service(now time.Time) bool {
 			job.apply = func(_ any, e error) {
 				l.fail(e)
 				if e == nil {
-					a.analysis.loaded = false
+					a.analysis.discardEvidence()
 					a.sessions.loaded = false
 					l.dirty = true
 				}

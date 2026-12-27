@@ -70,13 +70,13 @@ func TestLeavingEvidenceDiscardsLateRead(t *testing.T) {
 	a.refreshAnalysis()
 	a.navigate(1)
 	waitDB(t, a)
-	if a.analysis.loading || a.analysis.loaded || len(a.analysis.records) != 0 || len(a.analysis.recent) != 0 {
+	if a.analysis.loading || a.analysis.loaded || a.analysis.index != nil || len(a.analysis.records) != 0 || len(a.analysis.recent) != 0 {
 		t.Fatal("late read repopulated evidence after navigation")
 	}
 	a.navigate(analysisPage)
 	a.refreshAnalysis()
 	waitDB(t, a)
-	if len(a.analysis.records) != 1 {
+	if a.analysis.index == nil || a.analysis.index.total != 1 || len(a.analysis.recent) != 1 || len(a.analysis.records) != 0 {
 		t.Fatal("returning did not reload evidence")
 	}
 }

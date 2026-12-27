@@ -863,18 +863,14 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 						ui.Text(c, a.tr("Observation details")).FontSize(13).Bold()
 						ui.Text(c, r.Target).FontSize(12)
 						ui.Text(c, r.At.Local().Format("2006-01-02 15:04:05 MST")+" · "+a.historyRoute(r.Route)).FontSize(11).TextColor(t.TextMuted)
-						status := "—"
-						if r.HTTPStatus > 0 {
-							status = fmt.Sprint(r.HTTPStatus)
-						}
-						ui.Textf(c, a.tr("HTTP status %s · %d/%d successes"), status, r.Success, r.Attempts).FontSize(11)
+						a.recordFacts(c, r)
 						ui.Text(c, r.Note).FontSize(11).TextColor(t.TextMuted)
 						ui.Row(c).Gap(8).Children(func() {
 							if ui.Button(c, a.tr("Copy summary")).Clicked() {
-								a.copyText(c, fmt.Sprintf("%s | %s | %s | %s\n%s\n%s", r.At.Format(time.RFC3339), r.Kind, r.Target, r.State, r.Note, r.Anomaly))
+								a.copyText(c, recordSummary(r))
 							}
-							if ui.Button(c, a.tr("Related evidence")).Clicked() {
-								a.openAnalysis(r.Kind, r.Target)
+							if ui.Button(c, a.tr("Related evidence")).Disabled(recordHost(r.Kind, r.Target) == "").Clicked() {
+								a.openAnalysisAt(r.Kind, r.Target, r.ID)
 							}
 							if ui.Button(c, a.tr("Copy target")).Clicked() {
 								a.copyText(c, r.Target)

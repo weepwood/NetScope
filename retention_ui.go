@@ -185,8 +185,6 @@ func (a *workspace) finishDataChange(err error, notice string) {
 	} else {
 		l.notice = notice
 	}
-	a.analysis.loaded = false
-	a.analysis.records = nil
-	a.analysis.recent = nil
+	a.analysis.discardEvidence()
 	l.applyFilters()
 }

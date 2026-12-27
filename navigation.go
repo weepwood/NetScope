@@ -32,13 +32,9 @@ func (a *workspace) navigate(page int) {
 		a.sessions.saved = nil
 		a.sessions.loaded = false
 	}
-	if a.page == analysisPage {
-		a.analysis.records = nil
-		a.analysis.recent = nil
-		a.analysis.loaded = false
-	}
-	if page == analysisPage {
-		a.analysis.loaded = false
+	if a.page == analysisPage || page == analysisPage {
+		a.analysis.discardEvidence()
+		a.analysis.anchor = 0
 	}
 	a.page = page
 }

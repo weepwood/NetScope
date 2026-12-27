@@ -99,7 +99,7 @@ func (a *workspace) finishLocalCheck(r storageResult, canceling bool) {
 		return
 	}
 	if r.kind == "reopen" {
-		a.analysis.loaded = false
+		a.analysis.discardEvidence()
 		a.sessions.loaded = false
 		a.reloadLocalData(r.opened, func(err error) {
 			s.notice = "Local database reopened. Saved settings loaded."

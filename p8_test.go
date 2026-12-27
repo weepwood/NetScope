@@ -28,8 +28,13 @@ func TestEvidenceHostAssociation(t *testing.T) {
 		}
 	}
 	rows := []journal.Record{{ID: 1, Kind: "DNS", Target: "example.test"}, {ID: 2, Kind: "HTTP", Target: "https://notexample.test"}, {ID: 3, Kind: "TCP", Target: "example.test port 443"}, {ID: 4, Kind: "HTTP", Target: "https://evil.test/?example.test"}}
-	got := relatedRecords(rows, "EXAMPLE.TEST.", "")
-	if len(got) != 2 || got[0].ID != 1 || got[1].ID != 3 {
+	index := evidenceIndex{byHost: make(map[hostAndKind][]int64)}
+	add := index.visitor()
+	for _, r := range rows {
+		add(r.ID, r.Kind, r.Target)
+	}
+	got := index.byHost[hostAndKind{host: recordHost("", "EXAMPLE.TEST.")}]
+	if len(got) != 2 || got[0] != 1 || got[1] != 3 {
 		t.Fatal(got)
 	}
 }
@@ -89,11 +94,11 @@ func TestEvidencePresetsAndRelatedUI(t *testing.T) {
 	tt = ui.NewTester(a.view, 1050, 850)
 	waitDB(t, a)
 	tt = ui.NewTester(a.view, 1050, 850)
-	if !tt.HasText("2 matching observations in latest 1000") {
+	if !tt.HasText("2 matches · 3 saved observations") {
 		t.Fatal(tt.Texts())
 	}
 	captureAdvanced(t, tt, "p8-related")
-	rows := relatedRecords(a.analysis.records, a.analysis.host, "")
+	rows := a.analysis.records[:a.analysis.visible]
 	a.analysis.baseline = rows[1].ID
 	a.analysis.candidate = rows[0].ID
 	a.analysis.tab = 2
