@@ -31,6 +31,7 @@ func (a *workspace) applyPreferences() {
 	a.advanced.configuredDefaults = true
 	a.advanced.keepPrevious = a.prefs.SaveHistory
 	if !a.prefs.SaveHistory {
+		a.library.scheduler.PauseAll()
 		for i := range a.advanced.results {
 			a.advanced.results[i].previous = nil
 		}
@@ -174,6 +175,7 @@ func (a *workspace) settingsView(c *ui.Context) {
 			ui.Text(c, a.tr("Logical JSON backups contain history, sessions, monitors, presets and preferences. They are not encrypted.")).FontSize(11).TextColor(t.TextMuted)
 			path := filepath.Join(a.library.store.Dir, "backups")
 			ui.Text(c, path).FontSize(11).TextColor(t.TextMuted).SingleLine().Tooltip(path)
+			locked := a.storageLocked()
 			ui.Row(c).Gap(8).Wrap().Children(func() {
 				if ui.Button(c, a.tr("Create backup")).Disabled(locked || s.confirm).Clicked() {
 					a.startBackup()
@@ -207,6 +209,8 @@ func (a *workspace) settingsView(c *ui.Context) {
 						}
 					})
 				}
+			} else if s.loadingBackups {
+				ui.Text(c, a.tr("Loading backups…")).FontSize(11).TextColor(t.TextMuted)
 			} else {
 				ui.Text(c, a.tr("No backups yet")).FontSize(11).TextColor(t.TextMuted)
 			}
@@ -233,7 +237,9 @@ func (a *workspace) finishRestore(safety string) {
 	s := &a.settings
 	store := a.library.store
 	a.library.closeDB()
-	a.library = libraryState{}
+	// No result may be persisted under the previous privacy policy while
+	// the restored preferences are still being read.
+	a.library = libraryState{reloading: true, historyDisabled: true}
 	a.history = nil
 	a.analysis = analysisState{}
 	a.sessions = sessionState{}
@@ -258,6 +264,7 @@ func (a *workspace) finishRestore(safety string) {
 	s.loadingBackups = false
 	s.notice = "Restore completed; reloading local workspace…"
 	a.library.initAsync(store, func(p journal.Preferences, e error) {
+		a.library.reloading = false
 		if e != nil {
 			a.library.fail(e)
 			p = journal.DefaultPreferences()
@@ -268,6 +275,10 @@ func (a *workspace) finishRestore(safety string) {
 		s.draft = a.prefs
 		s.backupsLoaded = false
 		a.refreshBackups()
-		s.notice = fmt.Sprintf("%s: %s", a.tr("Restore complete; safety backup"), filepath.Base(safety))
+		label := "Restore complete; safety backup"
+		if e != nil {
+			label = "Restored, but settings could not be loaded. History is off. Safety backup"
+		}
+		s.notice = fmt.Sprintf("%s: %s", a.tr(label), filepath.Base(safety))
 	})
 }

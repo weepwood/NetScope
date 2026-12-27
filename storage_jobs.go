@@ -23,8 +23,11 @@ type storageJob struct {
 }
 
 func (a *workspace) storageBusy() bool { return a.storage.done != nil }
+func (a *workspace) storageLocked() bool {
+	return a.closing || a.anyBusy() || a.library.scheduler.EnabledCount() > 0 || a.library.store == nil || a.library.db.Pending() > 0
+}
 func (a *workspace) startStorage(kind string, fn func(context.Context, *journal.Store) storageResult) bool {
-	if a.closing || a.anyBusy() || a.library.scheduler.EnabledCount() > 0 || a.library.store == nil || a.library.db != nil && a.library.db.Pending() > 0 {
+	if a.storageLocked() {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

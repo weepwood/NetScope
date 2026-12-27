@@ -25,6 +25,7 @@ func waitNetwork(t *testing.T, a *workspace) {
 		a.network.stop()
 		t.Fatal("network job did not finish")
 	}
+	waitDB(t, a)
 }
 func TestNetworkConsentAndRealHistory(t *testing.T) {
 	a := libraryWorkspace(t)

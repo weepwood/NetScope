@@ -22,6 +22,7 @@ import (
 type libraryState struct {
 	store                                    *journal.Store
 	db                                       *journalWorker
+	reloading                                bool
 	refreshPending, refreshAgain             bool
 	retentionPending, clearPending           bool
 	refreshGeneration                        uint64
@@ -58,7 +59,7 @@ func dbContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), 2*time.Second)
 }
 func (a *workspace) manualBusy() bool {
-	return a.sessions.busy || a.running || a.tools.busy || a.advanced.busy || a.network.busy || a.storageBusy() || a.library.db != nil && a.library.db.WritesPending() > 0
+	return a.sessions.busy || a.running || a.tools.busy || a.advanced.busy || a.network.busy || a.storageBusy() || a.library.reloading || a.library.db.WritesPending() > 0
 }
 func (a *workspace) monitorBusy() bool { return a.library.scheduler.Active() != 0 }
 func (a *workspace) anyBusy() bool     { return a.manualBusy() || a.monitorBusy() }
@@ -204,7 +205,9 @@ func (l *libraryState) save(records []journal.Record) error {
 		return errors.New("local database worker unavailable")
 	}
 	snapshot := append([]journal.Record(nil), records...)
+	monitorWrite := false
 	for i := range snapshot {
+		monitorWrite = monitorWrite || snapshot[i].TaskID > 0
 		if snapshot[i].LatencyMS != nil {
 			v := *snapshot[i].LatencyMS
 			snapshot[i].LatencyMS = &v
@@ -218,6 +221,10 @@ func (l *libraryState) save(records []journal.Record) error {
 	job := journalJob{kind: "insert records", write: true, run: func(ctx context.Context, s *journal.Store) (any, error) { return s.Insert(ctx, snapshot) }}
 	job.apply = func(_ any, e error) {
 		if e != nil {
+			if monitorWrite {
+				l.scheduler.PauseAll()
+				l.notice = "Monitors paused because an observation could not be saved"
+			}
 			l.fail(e)
 			return
 		}
@@ -635,7 +642,7 @@ func (a *workspace) monitorView(c *ui.Context) {
 						if ui.Button(c, a.tr("Pause")).Clicked() {
 							l.scheduler.Pause(task.ID)
 						}
-					} else if ui.Button(c, a.tr("Resume")).Disabled(l.scheduler.Active() == task.ID || l.historyDisabled || a.storageBusy()).Clicked() {
+					} else if ui.Button(c, a.tr("Resume")).Disabled(l.scheduler.Active() == task.ID || l.historyDisabled || l.deletingTasks[task.ID] || a.settings.saving || a.storageBusy() || l.reloading).Clicked() {
 						l.scheduler.Resume(task, time.Now())
 					}
 				})
@@ -668,7 +675,7 @@ func (a *workspace) monitorView(c *ui.Context) {
 					if l.confirmDelete == task.ID {
 						label = "Confirm remove"
 					}
-					if ui.Button(c, a.tr(label)).Disabled(l.scheduler.Active() == task.ID || a.storageBusy()).Clicked() {
+					if ui.Button(c, a.tr(label)).Disabled(l.scheduler.Active() == task.ID || l.deletingTasks[task.ID] || a.storageBusy()).Clicked() {
 						if l.confirmDelete == task.ID {
 							l.deleteTask(task.ID)
 						} else {
@@ -686,22 +693,23 @@ func (a *workspace) monitorView(c *ui.Context) {
 		}
 		ui.Column(c).Padding(14).Gap(9).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Children(func() {
 			ui.Text(c, a.tr("Add monitor")).FontSize(16).Bold()
-			ui.TextInput(c.Key("monitor-name"), &l.name).Label(a.tr("Monitor name")).Placeholder(a.tr("Name")).MaxLength(80)
+			locked := l.taskPending || a.storageBusy() || l.reloading
+			ui.TextInput(c.Key("monitor-name"), &l.name).Label(a.tr("Monitor name")).Placeholder(a.tr("Name")).MaxLength(80).Disabled(locked)
 			ui.Row(c).Gap(8).Children(func() {
-				ui.Segmented(c.Key("monitor-kind"), &l.kind, a.tr("TCP"), a.tr("HTTP")).Label(a.tr("Monitor kind"))
+				ui.Segmented(c.Key("monitor-kind"), &l.kind, a.tr("TCP"), a.tr("HTTP")).Label(a.tr("Monitor kind")).Disabled(locked)
 				ph := "host:443"
 				if l.kind == 1 {
 					ph = "https://host/health"
 				}
-				ui.TextInput(c.Key("monitor-target"), &l.target).Label(a.tr("Monitor target")).Placeholder(ph).MaxLength(1024).Grow(1)
+				ui.TextInput(c.Key("monitor-target"), &l.target).Label(a.tr("Monitor target")).Placeholder(ph).MaxLength(1024).Grow(1).Disabled(locked)
 			})
 			ui.Row(c).Gap(8).Wrap().Children(func() {
 				ui.Text(c, a.tr("Interval (s)")).FontSize(11)
-				ui.TextInput(c.Key("monitor-interval"), &l.interval).Width(80).MaxLength(4)
+				ui.TextInput(c.Key("monitor-interval"), &l.interval).Width(80).MaxLength(4).Disabled(locked)
 				ui.Text(c, a.tr("Slow (ms)")).FontSize(11)
-				ui.TextInput(c.Key("monitor-slow"), &l.slow).Width(80).MaxLength(5)
+				ui.TextInput(c.Key("monitor-slow"), &l.slow).Width(80).MaxLength(5).Disabled(locked)
 				ui.Spacer(c)
-				if ui.PrimaryButton(c, a.tr("Add paused monitor")).Disabled(len(l.tasks) >= journal.MaxTasks || a.storageBusy()).Clicked() {
+				if ui.PrimaryButton(c, a.tr("Add paused monitor")).Disabled(len(l.tasks) >= journal.MaxTasks || locked).Clicked() {
 					l.addTask()
 				}
 			})
@@ -941,7 +949,7 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 			}
 			ui.Spacer(c)
 			for _, format := range []string{"json", "csv", "md"} {
-				if ui.Button(c, a.tr("Export "+strings.ToUpper(format))).Disabled(a.anyBusy() || l.scheduler.EnabledCount() > 0 || l.count == 0).Clicked() {
+				if ui.Button(c, a.tr("Export "+strings.ToUpper(format))).Disabled(a.storageLocked() || l.count == 0).Clicked() {
 					a.startExport(format)
 				}
 			}

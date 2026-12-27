@@ -159,6 +159,9 @@ func (a *workspace) refreshSessions() {
 	job := journalJob{kind: "load sessions", timeout: 5 * time.Second, run: func(ctx context.Context, store *journal.Store) (any, error) { return store.Sessions(ctx) }}
 	job.apply = func(value any, e error) {
 		s.loading = false
+		if !s.loaded {
+			return // Navigation or a later write invalidated this read.
+		}
 		if e != nil {
 			s.notice = e.Error()
 			return

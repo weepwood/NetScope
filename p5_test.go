@@ -33,6 +33,8 @@ func TestSettingsPersistAndPrivacy(t *testing.T) {
 	if e := tt.Click("Apply settings"); e != nil {
 		t.Fatal(e)
 	}
+	waitDB(t, a)
+	tt.SetSize(1050, 720)
 	if !tt.HasText("备份与恢复") || !a.library.historyDisabled || a.tools.count != 2 || a.advanced.form(5).deadline != 0 {
 		t.Fatal(tt.Texts())
 	}
@@ -65,6 +67,8 @@ func TestSettingsBackupRestoreUI(t *testing.T) {
 	}
 	waitDB(t, a)
 	tt := ui.NewTester(a.view, 1050, 720)
+	waitDB(t, a)
+	tt.SetSize(1050, 720)
 	if e := tt.Click("Create backup"); e != nil {
 		t.Fatal(e)
 	}
@@ -204,4 +208,6 @@ func waitStorage(t *testing.T, a *workspace) {
 	if a.storageBusy() {
 		t.Fatal("storage job did not complete")
 	}
+	// A completed storage operation can enqueue a backup list or a workspace reload.
+	waitDB(t, a)
 }

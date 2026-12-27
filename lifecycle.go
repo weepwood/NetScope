@@ -23,7 +23,10 @@ func (a *workspace) service(now time.Time) bool {
 	if l.db != nil && l.db.collect() {
 		changed = true
 	}
-	if l.store != nil && !a.storageBusy() {
+	if l.store != nil && !a.storageBusy() && !l.reloading {
+		if l.historyDisabled && l.scheduler.EnabledCount() > 0 {
+			l.scheduler.PauseAll()
+		}
 		if l.scheduler.EnabledCount() > 0 || l.scheduler.Active() != 0 {
 			if e := l.scheduler.Tick(now, l.tasks, a.manualBusy() || a.closing, func(r journal.Record) error { return l.save([]journal.Record{r}) }); e != nil {
 				l.fail(e)
@@ -47,7 +50,7 @@ func (a *workspace) service(now time.Time) bool {
 			}
 			changed = true
 		}
-		if !a.closing && l.dirty && !now.Before(l.nextRefresh) && (a.page == 1 || a.page == 10) {
+		if !a.closing && l.dirty && !l.refreshPending && !now.Before(l.nextRefresh) && (a.page == 1 || a.page == 10) {
 			l.refresh()
 			changed = true
 		}

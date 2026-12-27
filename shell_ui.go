@@ -102,6 +102,10 @@ func (a *workspace) activity() activityView {
 		return activityView{"Protocol task running", "Cancel protocol task", a.advanced.page, a.advanced.canceling, a.advanced.stop}
 	case a.tools.busy:
 		return activityView{"Probe task running", "Cancel task", a.tools.job, a.tools.canceling, a.tools.stop}
+	case a.library.reloading:
+		return activityView{label: "Reloading local workspace…", page: 14}
+	case a.library.db.WritesPending() > 0:
+		return activityView{label: "Saving local changes…", page: -1}
 	default:
 		return activityView{label: "Ready", page: -1}
 	}

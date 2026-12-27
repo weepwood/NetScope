@@ -104,6 +104,9 @@ func (a *workspace) refreshAnalysis() {
 	}}
 	job.apply = func(value any, e error) {
 		s.loading = false
+		if !s.loaded {
+			return // Navigation or a later write invalidated this read.
+		}
 		if e != nil {
 			s.notice = e.Error()
 			return

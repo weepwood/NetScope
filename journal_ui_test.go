@@ -87,6 +87,7 @@ func TestMonitorUIAddPausedAndTrend(t *testing.T) {
 	if e := tt.Click("Add paused monitor"); e != nil {
 		t.Fatal(e)
 	}
+	waitDB(t, a)
 	if len(l.tasks) != 1 || l.scheduler.EnabledCount() != 0 {
 		t.Fatal(l.tasks)
 	}
@@ -102,6 +103,8 @@ func TestMonitorUIAddPausedAndTrend(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
+	waitDB(t, a)
+	refreshDB(t, a)
 	tt.SetSize(1050, 720)
 	if !tt.HasText("Loopback · trend") || !tt.HasText("Last 6 observations · sample availability 83.3% (5/6) · mean 61.20 ms") {
 		t.Fatal(tt.Texts())
@@ -171,6 +174,7 @@ func TestHistorySearchDetailsExportAndClear(t *testing.T) {
 	if e := tt.Click("Confirm clear"); e != nil {
 		t.Fatal(e)
 	}
+	waitDB(t, a)
 	if l.count != 0 || l.confirmClear {
 		t.Fatal("clear not applied", l.count)
 	}

@@ -53,6 +53,7 @@ func TestP9RealSessionUIAndSave(t *testing.T) {
 	if a.sessions.busy || a.sessions.current == nil || a.sessions.current.State != "Complete" {
 		t.Fatal(a.sessions.notice, a.sessions.current)
 	}
+	waitDB(t, a)
 	tt.SetSize(1050, 960)
 	if !tt.HasText("Session evidence") || !tt.HasText("Session saved") {
 		t.Fatal(tt.Texts())
