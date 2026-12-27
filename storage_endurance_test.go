@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"netscope/internal/journal"
+	"netscope/internal/session"
 )
 
 var journalDuration = flag.Duration("journal-duration", time.Hour, "duration of the opt-in local storage endurance test")
@@ -35,6 +36,11 @@ func TestStorageEndurance(t *testing.T) {
 	}
 	for n := 0; n < journal.MaxRecords; n += len(batch) {
 		if _, err := l.store.Insert(t.Context(), batch[:min(len(batch), journal.MaxRecords-n)]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 1; i <= session.MaxSessions; i++ {
+		if err := l.store.SaveSession(t.Context(), archivedFixture(i)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -114,12 +120,49 @@ func TestStorageEndurance(t *testing.T) {
 		}
 		l.resetFilters()
 		drain()
+		// Exercise both ends of the full range with a pinned comparison.
+		newest := l.history.Records[0].ID
+		a.openAnalysisAt(record.Kind, record.Target, newest)
+		drain()
+		if a.analysis.selected != newest || a.analysis.matched != journal.MaxRecords {
+			t.Fatalf("missing history anchor: %s", a.analysis.notice)
+		}
+		a.analysis.baseline = newest
+		a.analysis.offset = journal.MaxRecords - evidencePageSize
+		a.loadEvidencePage()
+		drain()
+		if a.analysis.visible != evidencePageSize || len(a.analysis.records) != evidencePageSize+1 || a.analysis.records[evidencePageSize].ID != newest {
+			t.Fatalf("missing pinned evidence: %s", a.analysis.notice)
+		}
+		a.navigate(sessionPage)
+		a.sessions.tab = 1
+		a.readArchive(nil)
+		drain()
+		ar := &a.sessions.archive
+		if len(ar.saved) != session.MaxSessions || a.analysis.index != nil {
+			t.Fatalf("archive list mismatch: %s", ar.notice)
+		}
+		selected := ar.saved[(checkpoints-1)%len(ar.saved)]
+		a.readArchive(&selected)
+		drain()
+		if ar.detail == nil || ar.detail.ID != selected.ID {
+			t.Fatalf("archive detail mismatch: %s", ar.notice)
+		}
 		a.navigate(14)
+		if ar.detail != nil || len(ar.saved) != 0 {
+			t.Fatal("closed archive retained evidence")
+		}
+		a.checkLocalData()
+		drain()
+		if !a.settings.showCheck || a.settings.check.Counts.Records != journal.MaxRecords || a.settings.check.Counts.Sessions != session.MaxSessions {
+			t.Fatalf("storage check failed: %s", a.settings.notice)
+		}
+		a.settings.showCheck = false
 		a.startBackup()
 		drain()
 		a.reviewBackup()
 		drain()
-		if !a.settings.confirm || a.settings.preview.Restored.Records != journal.MaxRecords {
+		if !a.settings.confirm || a.settings.preview.Restored.Records != journal.MaxRecords || a.settings.preview.Restored.Sessions != session.MaxSessions {
 			t.Fatalf("backup preview failed: %s", a.settings.notice)
 		}
 		restore := last || checkpoints%5 == 0
@@ -130,6 +173,9 @@ func TestStorageEndurance(t *testing.T) {
 				t.Fatalf("restored history mismatch: %s", a.settings.notice)
 			}
 			restores++
+			if _, err := l.store.InspectSession(t.Context(), selected); err != nil {
+				t.Fatal("restored session differs from selection", err)
+			}
 		}
 		a.navigate(1)
 		files, err := l.store.Backups()
