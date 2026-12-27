@@ -23,6 +23,11 @@ func (a *workspace) service(now time.Time) bool {
 	if l.db != nil && l.db.collect() {
 		changed = true
 	}
+	if len(l.expiredSessionIDs) > 0 {
+		a.expireArchivedSessions(l.expiredSessionIDs)
+		l.expiredSessionIDs = nil
+		changed = true
+	}
 	if l.store != nil && !a.storageBusy() && !l.reloading {
 		if l.historyDisabled && l.scheduler.EnabledCount() > 0 {
 			l.scheduler.PauseAll()
@@ -35,14 +40,20 @@ func (a *workspace) service(now time.Time) bool {
 		if !a.closing && now.After(l.nextPrune) && !a.anyBusy() && l.db != nil && l.db.Pending() == 0 {
 			at := now
 			l.nextPrune = now.Add(time.Hour)
-			job := journalJob{kind: "prune history", timeout: 10 * time.Second, write: true, run: func(ctx context.Context, s *journal.Store) (any, error) { return nil, s.Prune(ctx, at) }}
-			job.apply = func(_ any, e error) {
-				l.fail(e)
-				if e == nil {
-					a.analysis.discardEvidence()
-					a.sessions.archive.discard()
-					l.dirty = true
+			job := journalJob{kind: "prune history", timeout: 10 * time.Second, write: true, run: func(ctx context.Context, s *journal.Store) (any, error) {
+				return s.PruneWithResult(ctx, at)
+			}}
+			job.apply = func(v any, e error) {
+				if e != nil {
+					l.fail(e)
+					l.nextPrune = now.Add(5 * time.Minute)
+					return
 				}
+				removed := v.(journal.PruneResult)
+				if removed.Records > 0 {
+					a.analysis.discardEvidence()
+				}
+				a.expireArchivedSessions(removed.SessionIDs)
 			}
 			if e := l.db.submitOrError(job); e != nil {
 				l.fail(e)

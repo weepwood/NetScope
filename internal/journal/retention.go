@@ -42,41 +42,38 @@ func (s *Store) PreviewRetention(ctx context.Context, days int, at time.Time) (R
 	return retentionImpact(ctx, s.db, days, at)
 }
 
-func (s *Store) SetRetention(ctx context.Context, days int, at time.Time) error {
+func (s *Store) SetRetention(ctx context.Context, days int, at time.Time) (PruneResult, error) {
 	return s.setRetention(ctx, days, at, nil)
 }
 
 // ApplyRetention uses the preview cutoff, so time spent reading the dialog
 // cannot silently add more records to the deletion.
-func (s *Store) ApplyRetention(ctx context.Context, preview RetentionImpact) error {
+func (s *Store) ApplyRetention(ctx context.Context, preview RetentionImpact) (PruneResult, error) {
 	return s.setRetention(ctx, preview.Days, preview.At, &preview)
 }
 
-func (s *Store) setRetention(ctx context.Context, days int, at time.Time, preview *RetentionImpact) error {
+func (s *Store) setRetention(ctx context.Context, days int, at time.Time, preview *RetentionImpact) (PruneResult, error) {
 	if !validRetention(days) || at.IsZero() {
-		return errors.New("retention must be 7, 30 or 90 days")
+		return PruneResult{}, errors.New("retention must be 7, 30 or 90 days")
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return PruneResult{}, err
 	}
 	defer tx.Rollback()
 	if preview != nil {
 		got, err := retentionImpact(ctx, tx, days, at)
 		if err != nil {
-			return err
+			return PruneResult{}, err
 		}
 		if got != *preview {
-			return ErrHistoryChanged
+			return PruneResult{}, ErrHistoryChanged
 		}
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE settings SET value=? WHERE key='retention_days'", days); err != nil {
-		return err
+		return PruneResult{}, err
 	}
-	if err = prune(ctx, tx, at); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return pruneAndCommit(ctx, tx, at)
 }
 
 func (s *Store) ClearReviewed(ctx context.Context, expected ClearReview) error {

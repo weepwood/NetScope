@@ -29,8 +29,8 @@ func TestRetentionImpactCoversBothTablesAndHonorsPreviewTime(t *testing.T) {
 	if n, err := s.Count(ctx); err != nil || n != 3 {
 		t.Fatal(n, err)
 	}
-	if err = s.ApplyRetention(ctx, p); err != nil {
-		t.Fatal(err)
+	if removed, err := s.ApplyRetention(ctx, p); err != nil || removed.Records != 1 || len(removed.SessionIDs) != 1 {
+		t.Fatal(removed, err)
 	}
 	got, err := s.snapshot(ctx)
 	if err != nil || got.Retention != 7 || len(got.Records) != 2 || len(got.Sessions) != 2 || !got.Records[0].At.Equal(cutoff) {
@@ -51,7 +51,7 @@ func TestRejectStaleDataClearsAndRetentionChanges(t *testing.T) {
 	if _, err = s.Insert(ctx, []Record{r, r}); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.ApplyRetention(ctx, p); !errors.Is(err, ErrHistoryChanged) {
+	if _, err = s.ApplyRetention(ctx, p); !errors.Is(err, ErrHistoryChanged) {
 		t.Fatal(err)
 	}
 	page, err := s.History(ctx, Filter{})

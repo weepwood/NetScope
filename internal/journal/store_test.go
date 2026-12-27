@@ -150,7 +150,7 @@ func TestRetentionAndClear(t *testing.T) {
 	if _, e := s.Insert(ctx, []Record{a, b}); e != nil {
 		t.Fatal(e)
 	}
-	if e := s.SetRetention(ctx, 7, time.Now()); e != nil {
+	if _, e := s.SetRetention(ctx, 7, time.Now()); e != nil {
 		t.Fatal(e)
 	}
 	n, e := s.Count(ctx)
@@ -161,7 +161,7 @@ func TestRetentionAndClear(t *testing.T) {
 	if e != nil || days != 7 {
 		t.Fatal(days, e)
 	}
-	if e = s.SetRetention(ctx, 0, time.Now()); e == nil {
+	if _, e = s.SetRetention(ctx, 0, time.Now()); e == nil {
 		t.Fatal("invalid retention")
 	}
 	if e = s.Clear(ctx); e != nil {

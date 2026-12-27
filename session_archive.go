@@ -31,6 +31,32 @@ func (ar *sessionArchive) discard() {
 	*ar = sessionArchive{search: ar.search, page: ar.page, loading: ar.loading}
 }
 
+func (a *workspace) expireArchivedSessions(ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	ar := &a.sessions.archive
+	if ar.detail != nil && slices.Contains(ids, ar.detail.ID) {
+		ar.detail = nil
+		a.sessions.resetReport()
+	}
+	s := &a.sessions
+	if s.current != nil && slices.Contains(ids, s.current.ID) {
+		s.current = nil
+		s.notice = ""
+		if ar.detail == nil {
+			s.resetReport()
+		}
+	}
+	// A worker may still be inspecting a row in the original slice.
+	expired := func(v journal.SavedSession) bool { return slices.Contains(ids, v.ID) }
+	if slices.ContainsFunc(ar.saved, expired) {
+		ar.confirm, ar.remove = false, nil
+		ar.saved = slices.DeleteFunc(slices.Clone(ar.saved), expired)
+		a.filterArchive()
+	}
+}
+
 func (a *workspace) filterArchive() {
 	ar := &a.sessions.archive
 	ar.matches = nil

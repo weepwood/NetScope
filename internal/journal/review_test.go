@@ -59,7 +59,7 @@ func TestReviewRejectsReplacedRowsWithSameCount(t *testing.T) {
 				case "clear":
 					err = s.ClearReviewed(ctx, page.ClearReview)
 				case "retention":
-					err = s.ApplyRetention(ctx, retention)
+					_, err = s.ApplyRetention(ctx, retention)
 				case "restore":
 					var safety string
 					safety, err = s.RestorePreview(ctx, preview)

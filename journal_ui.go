@@ -45,6 +45,7 @@ type libraryState struct {
 	notice, problem              string
 	dirty                        bool
 	historyDisabled              bool
+	expiredSessionIDs            []string
 	nextPrune                    time.Time
 	nextRefresh                  time.Time
 }
@@ -205,8 +206,11 @@ func (l *libraryState) save(records []journal.Record) error {
 		l.refreshAgain = true
 	}
 	l.dirty = true
-	job := journalJob{kind: "insert records", write: true, run: func(ctx context.Context, s *journal.Store) (any, error) { return s.Insert(ctx, snapshot) }}
-	job.apply = func(_ any, e error) {
+	job := journalJob{kind: "insert records", write: true, run: func(ctx context.Context, s *journal.Store) (any, error) {
+		result, err := s.InsertWithResult(ctx, snapshot)
+		return result.Removed.SessionIDs, err
+	}}
+	job.apply = func(v any, e error) {
 		if e != nil {
 			if monitorWrite {
 				l.scheduler.PauseAll()
@@ -215,6 +219,7 @@ func (l *libraryState) save(records []journal.Record) error {
 			l.fail(e)
 			return
 		}
+		l.expiredSessionIDs = append(l.expiredSessionIDs, v.([]string)...)
 		l.confirmClear = false
 		l.dirty = true
 	}

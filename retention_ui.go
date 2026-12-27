@@ -134,15 +134,15 @@ func (a *workspace) changeRetention(days int) {
 	at := time.Now()
 	job := journalJob{kind: "set history retention", write: true, run: func(ctx context.Context, s *journal.Store) (any, error) {
 		if shorter {
-			return nil, s.ApplyRetention(ctx, preview)
+			return s.ApplyRetention(ctx, preview)
 		}
-		return nil, s.SetRetention(ctx, days, at)
+		return s.SetRetention(ctx, days, at)
 	}}
-	job.apply = func(_ any, err error) {
+	job.apply = func(v any, err error) {
 		l.retentionPending = false
 		if err == nil {
 			l.days = days
-			a.sessions.archive.discard()
+			a.expireArchivedSessions(v.(journal.PruneResult).SessionIDs)
 		}
 		a.finishDataChange(err, "Retention updated; expired records removed")
 	}

@@ -148,40 +148,72 @@ PRAGMA user_version=1;
 	return tx.Commit()
 }
 func (s *Store) Retention(ctx context.Context) (int, error) {
+	return retentionDays(ctx, s.db)
+}
+func retentionDays(ctx context.Context, q dbQuery) (int, error) {
 	var n int
-	e := s.db.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='retention_days'").Scan(&n)
+	e := q.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='retention_days'").Scan(&n)
 	if e == nil && !validRetention(n) {
 		e = errors.New("invalid stored retention; no records deleted")
 	}
 	return n, e
 }
 func validRetention(n int) bool { return n == 7 || n == 30 || n == 90 }
-func prune(ctx context.Context, tx *sql.Tx, now time.Time) error {
-	var n int
-	if e := tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='retention_days'").Scan(&n); e != nil {
-		return e
+
+// PruneResult identifies the views affected by a committed cleanup. The session
+// IDs allow readers to stay in a still-valid report when another one expires.
+type PruneResult struct {
+	Records    int64
+	SessionIDs []string
+}
+
+func prune(ctx context.Context, tx *sql.Tx, now time.Time) (PruneResult, error) {
+	days, err := retentionDays(ctx, tx)
+	if err != nil {
+		return PruneResult{}, err
 	}
-	if !validRetention(n) {
-		return errors.New("invalid stored retention; no records deleted")
+	cutoff := now.AddDate(0, 0, -days).UnixMilli()
+	expired, err := tx.ExecContext(ctx, "DELETE FROM records WHERE at_ms < ?", cutoff)
+	if err != nil {
+		return PruneResult{}, err
 	}
-	if _, e := tx.ExecContext(ctx, "DELETE FROM records WHERE at_ms < ?", now.AddDate(0, 0, -n).UnixMilli()); e != nil {
-		return e
+	overflow, err := tx.ExecContext(ctx, "DELETE FROM records WHERE id < (SELECT id FROM records ORDER BY id DESC LIMIT 1 OFFSET ?)", MaxRecords-1)
+	if err != nil {
+		return PruneResult{}, err
 	}
-	if _, e := tx.ExecContext(ctx, "DELETE FROM records WHERE id < (SELECT id FROM records ORDER BY id DESC LIMIT 1 OFFSET ?)", MaxRecords-1); e != nil {
-		return e
+	n, err := expired.RowsAffected()
+	if err != nil {
+		return PruneResult{}, err
 	}
-	return pruneSessions(ctx, tx, now)
+	m, err := overflow.RowsAffected()
+	if err != nil {
+		return PruneResult{}, err
+	}
+	ids, err := pruneSessions(ctx, tx, cutoff)
+	return PruneResult{Records: n + m, SessionIDs: ids}, err
 }
 func (s *Store) Prune(ctx context.Context, now time.Time) error {
-	tx, e := s.db.BeginTx(ctx, nil)
-	if e != nil {
-		return e
+	_, err := s.PruneWithResult(ctx, now)
+	return err
+}
+func (s *Store) PruneWithResult(ctx context.Context, now time.Time) (PruneResult, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return PruneResult{}, err
 	}
 	defer tx.Rollback()
-	if e = prune(ctx, tx, now); e != nil {
-		return e
+	return pruneAndCommit(ctx, tx, now)
+}
+
+func pruneAndCommit(ctx context.Context, tx *sql.Tx, now time.Time) (PruneResult, error) {
+	v, err := prune(ctx, tx, now)
+	if err != nil {
+		return PruneResult{}, err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return PruneResult{}, err
+	}
+	return v, nil
 }
 func (s *Store) AddTask(ctx context.Context, t Task) (int64, error) {
 	check := t
@@ -258,22 +290,32 @@ func validateRecord(r Record) error {
 	return nil
 }
 func (s *Store) Insert(ctx context.Context, records []Record) ([]Record, error) {
+	batch, err := s.InsertWithResult(ctx, records)
+	return batch.Records, err
+}
+
+type InsertResult struct {
+	Records []Record
+	Removed PruneResult
+}
+
+func (s *Store) InsertWithResult(ctx context.Context, records []Record) (InsertResult, error) {
 	if len(records) == 0 {
-		return nil, nil
+		return InsertResult{}, nil
 	}
 	if len(records) > 128 {
-		return nil, errors.New("record batch too large")
+		return InsertResult{}, errors.New("record batch too large")
 	}
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
-		return nil, e
+		return InsertResult{}, e
 	}
 	defer tx.Rollback()
 	out := append([]Record(nil), records...)
 	for i := range out {
 		r := &out[i]
 		if e = validateRecord(*r); e != nil {
-			return nil, e
+			return InsertResult{}, e
 		}
 		if r.At.IsZero() {
 			r.At = time.Now()
@@ -282,28 +324,26 @@ func (s *Store) Insert(ctx context.Context, records []Record) ([]Record, error) 
 			var slow int
 			e = tx.QueryRowContext(ctx, "SELECT slow_ms FROM tasks WHERE id=?", r.TaskID).Scan(&slow)
 			if e != nil {
-				return nil, e
+				return InsertResult{}, e
 			}
 			if e = anomaly(ctx, tx, r, slow); e != nil {
-				return nil, e
+				return InsertResult{}, e
 			}
 		}
 		result, e := tx.ExecContext(ctx, "INSERT INTO records(at_ms,kind,target,route,state,task_id,latency_ms,http_status,attempts,success,note,anomaly) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", r.At.UnixMilli(), r.Kind, r.Target, r.Route, r.State, r.TaskID, r.LatencyMS, r.HTTPStatus, r.Attempts, r.Success, r.Note, r.Anomaly)
 		if e != nil {
-			return nil, e
+			return InsertResult{}, e
 		}
 		r.ID, e = result.LastInsertId()
 		if e != nil {
-			return nil, e
+			return InsertResult{}, e
 		}
 	}
-	if e = prune(ctx, tx, time.Now()); e != nil {
-		return nil, e
+	removed, e := pruneAndCommit(ctx, tx, time.Now())
+	if e != nil {
+		return InsertResult{}, e
 	}
-	if e = tx.Commit(); e != nil {
-		return nil, e
-	}
-	return out, nil
+	return InsertResult{Records: out, Removed: removed}, nil
 }
 
 // Anomaly transitions are deterministic and persisted atomically with the sample.

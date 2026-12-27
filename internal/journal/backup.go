@@ -387,11 +387,8 @@ func (s *Store) restore(ctx context.Context, name string, preview *BackupPreview
 			}
 		}
 	}
-	if e = prune(ctx, tx, now); e != nil {
-		return safety, e
-	}
-
-	return safety, tx.Commit()
+	_, e = pruneAndCommit(ctx, tx, now)
+	return safety, e
 }
 
 type backupWriter struct {

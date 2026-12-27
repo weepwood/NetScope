@@ -97,24 +97,32 @@ func (s *Store) SaveSession(ctx context.Context, v session.Session) error {
 	if e = insertSession(ctx, tx, v); e != nil {
 		return e
 	}
-	if e = pruneSessions(ctx, tx, time.Now()); e != nil {
+	days, e := retentionDays(ctx, tx)
+	if e != nil {
+		return e
+	}
+	if _, e = pruneSessions(ctx, tx, time.Now().AddDate(0, 0, -days).UnixMilli()); e != nil {
 		return e
 	}
 	return tx.Commit()
 }
-func pruneSessions(ctx context.Context, tx *sql.Tx, now time.Time) error {
-	var days int
-	if e := tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='retention_days'").Scan(&days); e != nil {
-		return e
+func pruneSessions(ctx context.Context, tx *sql.Tx, cutoff int64) ([]string, error) {
+	// Expired sessions are always a suffix of the time-ordered archive.
+	rows, err := tx.QueryContext(ctx, `DELETE FROM sessions WHERE at_ms < ? OR id IN
+		(SELECT id FROM sessions ORDER BY at_ms DESC,id DESC LIMIT -1 OFFSET ?) RETURNING id`, cutoff, session.MaxSessions)
+	if err != nil {
+		return nil, err
 	}
-	if !validRetention(days) {
-		return errors.New("invalid stored retention; no sessions deleted")
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
 	}
-	if _, e := tx.ExecContext(ctx, "DELETE FROM sessions WHERE at_ms < ?", now.AddDate(0, 0, -days).UnixMilli()); e != nil {
-		return e
-	}
-	_, e := tx.ExecContext(ctx, "DELETE FROM sessions WHERE id IN (SELECT id FROM sessions ORDER BY at_ms DESC,id DESC LIMIT -1 OFFSET ?)", session.MaxSessions)
-	return e
+	return ids, rows.Err()
 }
 func (s *Store) DeleteSession(ctx context.Context, id string) error {
 	_, e := s.db.ExecContext(ctx, "DELETE FROM sessions WHERE id=?", id)
