@@ -499,15 +499,15 @@ func (a *workspace) transferView(c *ui.Context) {
 				}
 			})
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, a.tr("Authorized endpoint")).Width(108).FontSize(11).TextColor(t.TextMuted)
+				ui.Text(c, a.tr("TARGET")).Width(112).FontSize(11).TextColor(t.TextMuted)
 				ui.TextInput(c.Key("transfer-target"), &s.target).Label(a.tr("Authorized endpoint")).Placeholder(a.tr("https://your-server/test")).MaxLength(2048).Grow(1).MinWidth(0).Disabled(locked)
 			})
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				label := a.tr("Optional proxy")
+				label, title := a.tr("Optional proxy"), a.tr("PROXY (optional)")
 				if s.compare {
-					label = a.tr("Required proxy")
+					label, title = a.tr("Required proxy"), a.tr("PROXY (required)")
 				}
-				ui.Text(c, label).Width(108).FontSize(11).TextColor(t.TextMuted)
+				ui.Text(c, title).Width(112).FontSize(11).TextColor(t.TextMuted)
 				ui.TextInput(c.Key("transfer-proxy"), &s.proxy).Label(label).Placeholder(a.tr("http:// or socks5:// host:port (no credentials)")).MaxLength(256).Grow(1).MinWidth(0).Disabled(locked)
 			})
 			ui.Row(c).Gap(10).Wrap().Children(func() {

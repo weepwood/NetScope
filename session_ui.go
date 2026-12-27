@@ -274,7 +274,7 @@ func (a *workspace) sessionView(c *ui.Context) {
 		ui.Column(c).Padding(14).Gap(9).Border(1, t.Border).Radius(cardRadius).Background(t.Surface).Children(func() {
 			ui.Text(c, a.tr("Diagnostic plan")).FontSize(16).Bold()
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, a.tr("Target URL")).FontSize(11).Width(104).TextColor(t.TextMuted)
+				ui.Text(c, a.tr("TARGET")).FontSize(11).Width(112).TextColor(t.TextMuted)
 				ui.TextInput(c.Key("session-target"), &s.target).Label(a.tr("Target URL")).Placeholder("https://host/path").MaxLength(4096).Grow(1).MinWidth(0).Disabled(locked)
 			})
 			ui.Row(c).Gap(8).Wrap().Children(func() {
@@ -305,7 +305,7 @@ func (a *workspace) sessionView(c *ui.Context) {
 			}
 			if !s.http3 {
 				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-					ui.Text(c, a.tr("Optional proxy")).FontSize(11).Width(104).TextColor(t.TextMuted)
+					ui.Text(c, a.tr("PROXY (optional)")).FontSize(11).Width(112).TextColor(t.TextMuted)
 					if ui.TextInput(c.Key("session-proxy"), &s.proxy).Label(a.tr("Optional proxy")).Placeholder("http://localhost:8080").MaxLength(512).Grow(1).MinWidth(0).Disabled(locked).Changed() {
 						s.revoke()
 					}

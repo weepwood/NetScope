@@ -72,11 +72,15 @@ func TestTransferAndLocalLabAreIndependent(t *testing.T) {
 	}
 	click("Back to transfers")
 	click("Direct + proxy")
-	if !s.transferEdited || !tt.HasText("Required proxy") || s.authorized || a.readers[12].scroll.Y != 0 {
+	if !s.transferEdited || !tt.HasText("PROXY (required)") || s.authorized || a.readers[12].scroll.Y != 0 {
 		t.Fatal("transfer edit", tt.Texts())
 	}
-	tt.Key(0, ui.KeyF4)
-	tt.Frame()
+	click("Required proxy")
+	tt.Type("x")
+	if s.proxy != "x" {
+		t.Fatal("proxy label failed to focus the field")
+	}
+	click("Jump to results")
 	click("Close report")
 	if len(s.transfers) > 0 || a.anyBusy() || !s.compare {
 		t.Fatal("close transfer")
