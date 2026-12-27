@@ -97,7 +97,7 @@ func (a *workspace) observationStamp(r journal.Record, layout string) string {
 	return stamp
 }
 
-func (a *workspace) historySelect(c *ui.Context, id, label string, options []string, index *int, width float32) bool {
+func (a *workspace) filterSelect(c *ui.Context, id, label string, options []string, index *int, width float32) bool {
 	labels := make([]string, len(options))
 	for i, option := range options {
 		labels[i] = a.tr(option)
@@ -164,12 +164,12 @@ func (a *workspace) historyControls(c *ui.Context) {
 			}
 		})
 		ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
-			changed := a.historySelect(c, "history-kind", "Record kind", append([]string{"All kinds"}, kinds[1:]...), &l.filterKind, 144)
-			if a.historySelect(c, "history-state", "Record state", append([]string{"All states"}, states[1:]...), &l.filterState, 122) {
+			changed := a.filterSelect(c, "history-kind", "Record kind", append([]string{"All kinds"}, kinds[1:]...), &l.filterKind, 144)
+			if a.filterSelect(c, "history-state", "Record state", append([]string{"All states"}, states[1:]...), &l.filterState, 122) {
 				changed = true
 			}
 			period := l.filterPeriod
-			if a.historySelect(c, "history-period", "Time range", periods, &period, 130) {
+			if a.filterSelect(c, "history-period", "Time range", periods, &period, 130) {
 				if period == customPeriod {
 					l.openDates(time.Now())
 				} else {

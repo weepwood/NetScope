@@ -73,6 +73,8 @@ func (a *workspace) openActivity(page int, result bool) {
 	switch page {
 	case 1:
 		a.library.scroll.Y = 0
+	case 10:
+		a.library.revealScheduledMonitor()
 	case 14:
 		a.settings.jumpToBackup = a.storage.kind != "reopen" && a.storage.kind != "check" && !a.library.reloading
 		a.settings.scroll.Y = 0

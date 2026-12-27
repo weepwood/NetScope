@@ -100,6 +100,7 @@ func (a *workspace) submitTaskEdit(e *definitionEditor) {
 				l.ensureTaskSelection()
 			} else {
 				l.tasks[i] = next
+				l.revealMonitor(next.ID)
 				if l.filterTask == next.ID {
 					l.filterTaskName = next.Name
 				}
