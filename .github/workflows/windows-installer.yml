@@ -30,13 +30,13 @@ jobs:
         run: throw 'Publishing requires a release tag. Use verify_only to test a branch.'
 
       - name: Check out the selected commit or release source
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
           persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.27.4'
           cache: true
@@ -46,7 +46,7 @@ jobs:
         run: pwsh -NoProfile -File scripts/test-windows-workflow.ps1
 
       - name: Install MinGW-w64 for SQLite CGO
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
         with:
           msystem: MINGW64
           update: true
@@ -85,6 +85,8 @@ jobs:
           Assert-Success 'go mod download'
           go mod verify
           Assert-Success 'go mod verify'
+          $env:NETSCOPE_CAPTURE = Join-Path $env:RUNNER_TEMP 'screens'
+          New-Item -ItemType Directory -Force -Path $env:NETSCOPE_CAPTURE | Out-Null
           go test -count=1 -timeout 15m ./...
           Assert-Success 'go test'
           go vet ./...
@@ -152,6 +154,15 @@ jobs:
           if ($env:VERIFY_ONLY -eq 'true') {
             "Windows x64 checks and NSIS smoke test passed. No release upload." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           }
+
+      - name: Preserve Windows UI samples for review
+        if: always() && inputs.verify_only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-workspace-samples
+          path: ${{ runner.temp }}/screens/p14-*.png
+          if-no-files-found: ignore
+          retention-days: 1
 
       - name: Merge checksums and upload to the existing Release
         if: ${{ success() && !inputs.verify_only && inputs.release_tag != '' }}
