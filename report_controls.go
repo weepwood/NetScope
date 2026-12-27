@@ -6,6 +6,17 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// A missing measurement has no label or dangling separator.
+func observationLine(parts ...string) string {
+	fields := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if strings.TrimSpace(part) != "" {
+			fields = append(fields, part)
+		}
+	}
+	return strings.Join(fields, " · ")
+}
+
 // The warning belongs to the result, so a keyboard jump to the result
 // cannot scroll past the fact that the form was edited. No raw input is
 // retained for comparison. Only the current page's presentation can close.

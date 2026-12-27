@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"netscope/internal/journal"
+	"netscope/internal/probe"
 )
 
 type settingsState struct {
@@ -304,22 +305,25 @@ func (a *workspace) finishRestore(safety string) {
 	a.sessions = sessionState{}
 	a.report = nil
 	a.reportNote = ""
+	if a.lastTask.page != 14 {
+		a.lastTask = taskReceipt{}
+	}
 	a.readers = [len(pages)]resultViewport{}
 	a.tools.samples = nil
 	a.tools.hold = nil
 	a.tools.records = nil
+	a.tools.selectedSample, a.tools.config, a.tools.query = 0, probe.Config{}, ""
+	a.tools.message, a.tools.dnsMessage = "", ""
+	a.tools.probeEdited, a.tools.dnsEdited = false, false
 	a.advanced.results = [5]advancedResult{}
 	a.network.route = nil
 	a.network.rounds = nil
-	a.network.transfers = nil
-	a.network.points = nil
-	a.network.labels = nil
-	a.network.speedWindow.reset()
-	a.network.speedRoute = 0
-	a.network.speedIndex = 0
+	a.network.routeDetail, a.network.routeEdited = 0, false
+	a.network.clearTransfers()
+	a.network.message = [3]string{}
 	a.network.ip, a.network.ipEdited = nil, false
 	a.network.localAddressView = localAddressView{}
-	a.network.labReport = nil
+	a.network.clearLab()
 	s.notice = "Restore completed; reloading local workspace…"
 	a.reloadLocalData(a.library.store, func(e error) {
 		label := "Restore complete; safety backup"

@@ -65,3 +65,26 @@ func (a *workspace) jumpResults() {
 	}
 	a.readers[a.page].toggle()
 }
+
+// Status bar actions are explicit destinations. Ordinary Back/Forward and
+// sidebar navigation retain the reader's position instead.
+func (a *workspace) openActivity(page int, result bool) {
+	a.navigate(page)
+	switch page {
+	case 1:
+		a.library.scroll.Y = 0
+	case 14:
+		a.settings.jumpToBackup = a.storage.kind != "reopen" && a.storage.kind != "check" && !a.library.reloading
+		a.settings.scroll.Y = 0
+	case sessionPage:
+		s := &a.sessions
+		s.scroll.Y = 0
+		s.jumpToEvidence = result && s.current != nil && s.failedSave == nil
+	case 0, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13:
+		reader := &a.readers[page]
+		reader.scroll.Y, reader.jump = 0, result
+		if page == 12 && a.network.lastLab {
+			reader.jump, a.network.revealLab = false, true
+		}
+	}
+}

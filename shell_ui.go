@@ -190,7 +190,7 @@ func (a *workspace) statusBar(c *ui.Context) {
 				action = "View result"
 			}
 			if ui.Button(c, a.tr(action)).Tooltip(a.tr(pages[v.page].title)).Clicked() {
-				a.navigate(v.page)
+				a.openActivity(v.page, result)
 			}
 		}
 		if result && ui.Button(c.Key("dismiss-task"), a.tr("Dismiss")).Clicked() {

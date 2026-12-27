@@ -53,6 +53,9 @@ func (a *workspace) setDirectTarget(t reusableTarget, page, deadline int) {
 		}
 		*form = next
 	case 11:
+		if a.network.routeHost != t.host {
+			a.network.routeInputsChanged()
+		}
 		a.network.routeHost = t.host
 	}
 }

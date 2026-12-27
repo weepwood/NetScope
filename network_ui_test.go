@@ -12,7 +12,97 @@ import (
 	"github.com/egoist/mygo/ui"
 	"netscope/internal/journal"
 	"netscope/internal/network"
+	"netscope/internal/networklab"
 )
+
+func TestTransferAndLocalLabAreIndependent(t *testing.T) {
+	a := workspaceWithResults()
+	a.navigate(12)
+	s := &a.network
+	s.transfers[0].State, s.transfers[0].Status = "Failed", 0
+	s.message[1], s.labMessage = "Run completed", "Observation finished"
+	s.labRunning = true
+	_, cancel, ch := s.begin(12)
+	defer cancel()
+	tt := ui.NewTester(a.view, 800, 560)
+	click := func(key string) {
+		t.Helper()
+		if err := tt.Click(key); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	if s.message[1] != "Run completed" || s.labMessage != "" || s.running(12) || tt.HasText("Observing network…") || !tt.HasText("Running isolated QUIC fault test…") {
+		t.Fatal("lab took over the transfer controls", tt.Texts())
+	}
+	for _, line := range tt.Texts() {
+		if strings.Contains(line, "HTTP 0") {
+			t.Fatal(line)
+		}
+	}
+	click("Go to local lab")
+	if a.readers[12].scroll.Y <= 1 {
+		t.Fatal("lab out of reach")
+	}
+	click("Cancel observation")
+	if !s.canceling || !tt.HasText("Canceling…") {
+		t.Fatal("wrong cancel action")
+	}
+	a.navigate(1)
+	ch <- networkEvent{done: true, err: context.Canceled}
+	a.collectNetwork()
+	if s.message[1] != "Run completed" || s.labMessage != "Task canceled" || a.lastTask.page != 12 || s.labRunning {
+		t.Fatal("incorrect completion", s.message, s.labMessage, a.lastTask)
+	}
+	s.labReport = &networklab.QUICLabReport{}
+	s.labReport.Protocol.State = "Canceled"
+	tt.Frame()
+	click("View result")
+	if a.page != 12 || s.revealLab || a.readers[12].scroll.Y <= 1 {
+		t.Fatal("receipt missed local lab", a.page, tt.Texts())
+	}
+	click("3%")
+	if !s.labEdited || s.transferEdited || s.labMessage != "" || !tt.HasText(earlierReport) {
+		t.Fatal("lab edit leaked", tt.Texts())
+	}
+	captureAdvanced(t, tt, "p15-lab-results")
+	click("Close local report")
+	if s.labReport != nil || len(s.transfers) != 1 {
+		t.Fatal("closing local report lost transfer")
+	}
+	click("Back to transfers")
+	click("Direct + proxy")
+	if !s.transferEdited || !tt.HasText("Required proxy") || s.authorized || a.readers[12].scroll.Y != 0 {
+		t.Fatal("transfer edit", tt.Texts())
+	}
+	tt.Key(0, ui.KeyF4)
+	tt.Frame()
+	click("Close report")
+	if len(s.transfers) > 0 || a.anyBusy() || !s.compare {
+		t.Fatal("close transfer")
+	}
+}
+
+func TestRouteDraftAndResultReceipt(t *testing.T) {
+	a := workspaceWithResults()
+	a.lastTask = taskReceipt{11, "Task finished"}
+	tt := ui.NewTester(a.view, 800, 560)
+	if err := tt.Click("View result"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.page != 11 || a.readers[11].scroll.Y <= 1 || a.anyBusy() {
+		t.Fatal("did not reveal route report", a.page, a.readers[11])
+	}
+	a.setDirectTarget(safeTarget("https://fixture.test"), 11, 0)
+	tt.Frame()
+	if !a.network.routeEdited || !tt.HasText(earlierReport) {
+		t.Fatal("route change not marked", tt.Texts())
+	}
+	if err := tt.Click("Close report"); err != nil || len(a.network.rounds) != 0 || a.network.routeHost != "fixture.test" {
+		t.Fatal("close changed draft", err, a.network.routeHost)
+	}
+}
 
 func waitNetwork(t *testing.T, a *workspace) {
 	t.Helper()
@@ -144,8 +234,15 @@ func TestNetworkRouteAndIPUI(t *testing.T) {
 	}))
 	defer srv.Close()
 	s.ipEndpoint = srv.URL
+	// The asynchronous interface list changes the provider form position.
+	// Hit-test the updated layout, including runners with many adapters.
+	tt.Frame()
+	tt.Scroll(680, 595, 0, 680)
 	if e := tt.Click("Query provider"); e != nil {
 		t.Fatal(e)
+	}
+	if !s.busy && s.ip == nil {
+		t.Fatalf("provider did not start: %q", s.message[2])
 	}
 	waitNetwork(t, a)
 	if s.ip == nil || s.ip.IP != "192.0.2.10" {
