@@ -2,6 +2,7 @@ package main
 
 func init() {
 	for k, v := range map[string]string{
+		"Addresses hidden. Refresh will be available when the current read finishes.": "地址已隐藏。本次读取结束后可重新刷新。",
 		"MESSAGE (optional)":                    "消息（可选）",
 		"Waiting for the current step to stop.": "正在等待当前步骤停止。",
 		"Copy version":                          "复制版本信息",

@@ -16,6 +16,7 @@ type localAddressView struct {
 	local                    []network.Address
 	localLoaded, localFailed bool
 	pending                  chan addressRead
+	ignoreReply              bool
 	offset                   ui.ScrollState
 }
 
@@ -37,6 +38,10 @@ func (s *localAddressView) refresh(read func() ([]network.Address, error)) {
 func (s *localAddressView) collectAddresses() bool {
 	select {
 	case reply := <-s.pending:
+		if s.ignoreReply {
+			*s = localAddressView{}
+			return true
+		}
 		s.pending, s.localFailed = nil, reply.failed
 		if !reply.failed {
 			s.local, s.localLoaded, s.offset = reply.rows, true, ui.ScrollState{}
@@ -53,8 +58,10 @@ func (a *workspace) localInterfaces(c *ui.Context) {
 	ui.Column(c.Key("interfaces")).Gap(9).Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Wrap().Gap(8).Children(func() {
 			ui.Text(c, a.tr("Local interfaces")).FontSize(16).Bold().Grow(1)
-			if s.localLoaded && ui.Button(c, a.tr("Hide addresses")).Disabled(s.pending != nil).Clicked() {
-				*s = localAddressView{}
+			if (s.localLoaded || s.pending != nil) && !s.ignoreReply && ui.Button(c, a.tr("Hide addresses")).Clicked() {
+				// Keep the single in-flight read until it returns, but never
+				// show its addresses after the user chose to hide them.
+				*s = localAddressView{pending: s.pending, ignoreReply: s.pending != nil}
 			}
 			if ui.Button(c, a.tr("Refresh local addresses")).Disabled(s.pending != nil || a.closing).Clicked() {
 				s.refresh(network.LocalAddresses)
@@ -62,7 +69,11 @@ func (a *workspace) localInterfaces(c *ui.Context) {
 		})
 		switch {
 		case s.pending != nil:
-			ui.Text(c, a.tr("Reading local addresses…")).FontSize(12).TextColor(t.Accent)
+			if s.ignoreReply {
+				ui.Text(c, a.tr("Addresses hidden. Refresh will be available when the current read finishes.")).FontSize(12).TextColor(t.TextMuted)
+			} else {
+				ui.Text(c, a.tr("Reading local addresses…")).FontSize(12).TextColor(t.Accent)
+			}
 			if !a.nativePulse {
 				c.After(80 * time.Millisecond)
 			}

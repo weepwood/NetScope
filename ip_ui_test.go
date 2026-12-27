@@ -56,6 +56,32 @@ func TestAddressRefreshSingleReadAndLateReply(t *testing.T) {
 	})
 }
 
+func TestHideAddressesDuringRead(t *testing.T) {
+	for _, initial := range []bool{true, false} {
+		a := &workspace{page: 13}
+		s := &a.network
+		s.pending = make(chan addressRead, 1)
+		if !initial {
+			s.localLoaded = true
+			s.local = []network.Address{{IP: "192.0.2.1"}}
+		}
+		s.ip = &network.IPReport{Provider: "https://provider.test", State: "OK"}
+		tt := ui.NewTester(a.view, 800, 560)
+		if err := tt.Click("Hide addresses"); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+		tt.Frame()
+		if !tt.HasText("Addresses hidden.") || tt.HasText("192.0.2.1") || len(s.local) != 0 || s.pending == nil || s.ip == nil {
+			t.Fatal("hidden addresses still visible or read dropped", tt.Texts())
+		}
+		s.pending <- addressRead{rows: []network.Address{{IP: "192.0.2.2"}}}
+		tt.Frame()
+		if s.pending != nil || s.localLoaded || s.ignoreReply || s.ip == nil || tt.HasText("192.0.2.2") || tt.HasText("Hide addresses") {
+			t.Fatal("late read replaced hidden list", tt.Texts())
+		}
+	}
+}
+
 func TestAddressListAndProviderIndependent(t *testing.T) {
 	a := workspaceWithResults()
 	a.navigate(13)
