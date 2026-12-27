@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +19,8 @@ type historyState struct {
 	retentionImpact                       journal.RetentionImpact
 	history                               journal.HistoryPage
 	search, appliedSearch                 string
+	httpCode                              string
+	appliedHTTP                           journal.HTTPRange
 	filterKind, filterState, filterPeriod int
 	filterTask                            int64
 	filterTaskName                        string
@@ -29,8 +33,37 @@ type historyState struct {
 	exportFormat, exportScope             int
 }
 
+func parseHTTPFilter(raw string) (journal.HTTPRange, bool) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return journal.HTTPRange{}, true
+	}
+	if len(value) == 3 && value[0] >= '1' && value[0] <= '5' && strings.EqualFold(value[1:], "xx") {
+		start := int(value[0]-'0') * 100
+		return journal.HTTPRange{First: start, Last: start + 99}, true
+	}
+	left, right, interval := strings.Cut(strings.Replace(value, "–", "-", 1), "-")
+	if !interval {
+		right = left
+	}
+	left, right = strings.TrimSpace(left), strings.TrimSpace(right)
+	lo, loErr := strconv.Atoi(left)
+	hi, hiErr := strconv.Atoi(right)
+	if len(left) != 3 || len(right) != 3 || loErr != nil || hiErr != nil || lo < 100 || hi > 599 || hi < lo {
+		return journal.HTTPRange{}, false
+	}
+	return journal.HTTPRange{First: lo, Last: hi}, true
+}
+
+func httpFilterLabel(codes journal.HTTPRange) string {
+	if codes.First == codes.Last {
+		return fmt.Sprintf("HTTP %d", codes.First)
+	}
+	return fmt.Sprintf("HTTP %d–%d", codes.First, codes.Last)
+}
+
 func (h *historyState) filter() journal.Filter {
-	f := journal.Filter{Search: h.appliedSearch, Kind: kinds[h.filterKind], State: states[h.filterState], TaskID: h.filterTask,
+	f := journal.Filter{Search: h.appliedSearch, HTTP: h.appliedHTTP, Kind: kinds[h.filterKind], State: states[h.filterState], TaskID: h.filterTask,
 		AnomaliesOnly: h.eventsOnly, BeforeID: h.before, ThroughID: h.through}
 	if h.through != 0 {
 		f.Since = h.history.Filter.Since
@@ -41,13 +74,21 @@ func (h *historyState) filter() journal.Filter {
 	return f
 }
 
-func (h *historyState) unapplied() bool { return strings.TrimSpace(h.search) != h.appliedSearch }
+func (h *historyState) unapplied() bool {
+	codes, ok := parseHTTPFilter(h.httpCode)
+	return !ok || codes != h.appliedHTTP || strings.TrimSpace(h.search) != h.appliedSearch
+}
 func (h *historyState) hasFilters() bool {
-	return h.filterKind != 0 || h.filterState != 0 || h.filterPeriod != 0 || h.eventsOnly || h.filterTask != 0 || h.search != "" || h.appliedSearch != ""
+	return h.filterKind != 0 || h.filterState != 0 || h.filterPeriod != 0 || h.eventsOnly || h.filterTask != 0 || h.search != "" || h.appliedSearch != "" || h.httpCode != "" || h.appliedHTTP.First != 0
 }
 
 func (l *libraryState) applyFilters() {
-	l.appliedSearch = strings.TrimSpace(l.search)
+	// Maintenance can also refresh this view. Keep the last valid search
+	// rather than silently broadening the range while a code is incomplete.
+	if codes, ok := parseHTTPFilter(l.httpCode); ok {
+		l.appliedHTTP = codes
+		l.appliedSearch = strings.TrimSpace(l.search)
+	}
 	l.before, l.through = 0, 0
 	l.cursors = nil
 	l.reloadHistory()

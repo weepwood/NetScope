@@ -15,12 +15,20 @@ var periods = []string{"All time", "Last 24 hours", "Last 7 days", "Last 30 days
 func (a *workspace) observationStatus(c *ui.Context, r journal.Record) {
 	// A valid HTTP response is transport evidence. Surface its status even
 	// when the persisted connection outcome is OK.
-	if r.HTTPStatus > 0 && (r.State == "OK" || r.State == "Complete") {
+	if r.HTTPStatus > 0 {
 		color := c.Theme().Success
 		if r.HTTPStatus >= 400 {
 			color = c.Theme().Warning
 		}
-		ui.Textf(c, "HTTP %d", r.HTTPStatus).FontSize(11).Bold().TextColor(color).Tooltip(fmt.Sprintf(a.tr("HTTP status %d"), r.HTTPStatus))
+		ui.Column(c).Gap(1).Children(func() {
+			if r.State != "OK" && r.State != "Complete" {
+				a.statusText(c, r.State)
+				if r.HTTPStatus < 400 {
+					color = c.Theme().TextMuted
+				}
+			}
+			ui.Textf(c, "HTTP %d", r.HTTPStatus).FontSize(11).Bold().TextColor(color).Tooltip(fmt.Sprintf(a.tr("HTTP status %d"), r.HTTPStatus))
+		})
 		return
 	}
 	a.statusText(c, r.State)
@@ -94,7 +102,9 @@ func (a *workspace) historyControls(c *ui.Context) {
 		}
 		ui.Row(c).Gap(8).Children(func() {
 			submit := ui.TextInput(c.Key("history-search"), &l.search).Disabled(a.storageBusy()).Label(a.tr("History search")).Placeholder(a.tr("Search target, route, note or anomaly")).Grow(1).MinWidth(0).MaxLength(160).Submitted()
-			if ui.Button(c, a.tr("Search")).Disabled(a.storageBusy()).Clicked() || (submit && !a.storageBusy()) {
+			statusSubmit := ui.TextInput(c.Key("history-http"), &l.httpCode).Label(a.tr("HTTP status filter")).Placeholder("HTTP 503 / 5xx").Tooltip(a.tr("Filter by HTTP status, such as 503, 5xx or 400-599. Leave blank for all observations.")).Width(134).MaxLength(32).Disabled(a.storageBusy()).Submitted()
+			_, valid := parseHTTPFilter(l.httpCode)
+			if ui.Button(c, a.tr("Search")).Disabled(a.storageBusy() || !valid).Clicked() || ((submit || statusSubmit) && !a.storageBusy() && valid) {
 				l.applyFilters()
 			}
 			if ui.Button(c, a.tr("Reset filters")).Disabled(!l.hasFilters() || a.storageBusy()).Clicked() {
@@ -119,6 +129,9 @@ func (a *workspace) historyControls(c *ui.Context) {
 		p := l.history
 		if p.Matched > 0 {
 			a.historySummary(c, p)
+			if p.Filter.HTTP.First > 0 {
+				ui.Text(c, httpFilterLabel(p.Filter.HTTP)+" · "+a.tr("Counts describe tool outcomes. A completed request can return an HTTP error.")).FontSize(11).TextColor(t.TextMuted)
+			}
 		}
 		canMove := !a.storageBusy() && !l.dirty && !l.refreshPending && !l.unapplied()
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -128,7 +141,10 @@ func (a *workspace) historyControls(c *ui.Context) {
 			if ui.Button(c, a.tr("Older")).Disabled(!canMove || !p.HasNext).Clicked() {
 				l.movePage(true)
 			}
+			_, valid := parseHTTPFilter(l.httpCode)
 			switch {
+			case !valid:
+				ui.Text(c, a.tr("Use 503, 5xx or 400-599")).FontSize(11).TextColor(t.Warning)
 			case l.unapplied():
 				ui.Text(c, a.tr("Press Enter to apply search")).FontSize(11).TextColor(t.Warning)
 			case l.refreshPending:
@@ -243,6 +259,9 @@ func (a *workspace) exportDialog(c *ui.Context) {
 				}
 				if f.State != "" {
 					filters = append(filters, a.tr(f.State))
+				}
+				if f.HTTP.First > 0 {
+					filters = append(filters, httpFilterLabel(f.HTTP))
 				}
 				if f.AnomaliesOnly {
 					filters = append(filters, a.tr("Anomalies only"))

@@ -31,6 +31,7 @@ type Task struct {
 }
 type Filter struct {
 	Search, Kind, State string
+	HTTP                HTTPRange
 	TaskID              int64
 	BeforeID, ThroughID int64
 	Since               time.Time

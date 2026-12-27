@@ -2,7 +2,11 @@ package main
 
 func init() {
 	for key, value := range map[string]string{
-		"Select…":                "多选…",
+		"Select…":            "多选…",
+		"HTTP status filter": "筛选 HTTP 状态码",
+		"Filter by HTTP status, such as 503, 5xx or 400-599. Leave blank for all observations.": "可输入 HTTP 状态码、类别或范围，例如 503、5xx 或 400-599。留空显示全部观测。",
+		"Use 503, 5xx or 400-599": "可输入 503、5xx 或 400-599",
+		"Counts describe tool outcomes. A completed request can return an HTTP error.": "统计按工具执行结果分组。请求完成时仍可能收到 HTTP 错误响应。",
 		"Remove…":                "删除…",
 		"Select page":            "全选本页",
 		"Deselect page":          "取消全选",

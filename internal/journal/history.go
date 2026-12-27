@@ -7,6 +7,12 @@ import (
 
 const LatestLimit = 1000
 
+// HTTPRange selects observed status codes, independently of transport state.
+// The zero value keeps all observations, including those without HTTP.
+type HTTPRange struct {
+	First, Last int
+}
+
 // HistoryPage keeps the visible rows, totals and export boundary from one
 // read transaction. ThroughID prevents later inserts from shifting a selection.
 type HistoryPage struct {
@@ -33,6 +39,13 @@ func (f Filter) where() (string, []any) {
 	if f.State != "" {
 		q += " AND state=?"
 		args = append(args, f.State)
+	}
+	if f.HTTP != (HTTPRange{}) {
+		if f.HTTP.First < 100 || f.HTTP.Last > 599 || f.HTTP.First > f.HTTP.Last {
+			return " WHERE 0", nil
+		}
+		q += " AND http_status BETWEEN ? AND ?"
+		args = append(args, f.HTTP.First, f.HTTP.Last)
 	}
 	if f.TaskID > 0 {
 		q += " AND task_id=?"
