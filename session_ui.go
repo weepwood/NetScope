@@ -109,6 +109,7 @@ func (a *workspace) collectSession() {
 			s.canceling = false
 			s.cancel = nil
 			s.events = nil
+			a.receipt(sessionPage, taskResult(e.err, e.result.State))
 			if e.err != nil {
 				s.notice = e.err.Error()
 				return
@@ -124,6 +125,7 @@ func (a *workspace) collectSession() {
 					if err != nil {
 						s.notice = err.Error()
 						a.library.fail(err)
+						a.receipt(sessionPage, "Session not saved")
 						return
 					}
 					s.notice = "Session saved"
@@ -131,6 +133,8 @@ func (a *workspace) collectSession() {
 				}
 				if err := a.library.db.submitOrError(job); err != nil {
 					s.notice = err.Error()
+					a.library.fail(err)
+					a.receipt(sessionPage, "Session not saved")
 				}
 			} else {
 				s.notice = "Session kept in memory only"

@@ -134,14 +134,9 @@ func (a *workspace) activity() activityView {
 	case a.network.busy:
 		return activityView{"Network test running", "Cancel network test", a.network.page, a.network.canceling, a.network.stop}
 	case a.monitorBusy():
-		return activityView{"Monitor running", "Pause active monitor", 10, false, func() { a.library.scheduler.Pause(a.library.scheduler.Active()) }}
+		return activityView{"Monitor running", "Pause active monitor", 10, !a.library.scheduler.Enabled(a.library.scheduler.Active()), func() { a.library.scheduler.Pause(a.library.scheduler.Active()) }}
 	case a.running:
-		return activityView{"Diagnostic running", "Cancel diagnostic", 0, false, func() {
-			if a.cancel != nil {
-				a.cancel()
-			}
-			a.message = "Canceling…"
-		}}
+		return activityView{"Diagnostic running", "Cancel diagnostic", 0, a.canceling, a.cancelDiagnostic}
 	case a.advanced.busy:
 		return activityView{"Protocol task running", "Cancel protocol task", a.advanced.page, a.advanced.canceling, a.advanced.stop}
 	case a.tools.busy:
@@ -150,6 +145,10 @@ func (a *workspace) activity() activityView {
 		return activityView{label: "Reloading local workspace…", page: 14}
 	case a.library.db.WritesPending() > 0:
 		return activityView{label: "Saving local changes…", page: -1}
+	case a.lastTask.label != "":
+		return activityView{label: a.tr(pages[a.lastTask.page].label) + " · " + a.tr(a.lastTask.label), page: a.lastTask.page}
+	case a.library.scheduler.EnabledCount() > 0:
+		return activityView{label: "Monitoring enabled", page: 10}
 	default:
 		return activityView{label: "Ready", page: -1}
 	}
@@ -157,9 +156,17 @@ func (a *workspace) activity() activityView {
 func (a *workspace) statusBar(c *ui.Context) {
 	t := c.Theme()
 	v := a.activity()
+	result := a.lastTask.label != "" && !a.anyBusy()
+	if v.disabled && v.stop != nil {
+		v.label = "Canceling…"
+	}
 	ui.Row(c.Key("status-bar")).Padding(6, 14).Gap(8).AlignItems(ui.Center).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Background(t.Surface).Children(func() {
 		color := t.Success
 		if a.anyBusy() {
+			color = t.Accent
+		} else if a.library.problem != "" || result && (a.lastTask.label == "Task stopped with an error" || a.lastTask.label == "Session not saved") {
+			color = t.Danger
+		} else if result {
 			color = t.Accent
 		}
 		dot := ui.Box(c.Key("status-dot")).Size(7, 7).Radius(4)
@@ -167,17 +174,28 @@ func (a *workspace) statusBar(c *ui.Context) {
 			color = dot.AnimateColor("status", color, ui.Animation{Duration: 140 * time.Millisecond})
 		}
 		dot.Background(color)
-		ui.Text(c, a.tr(v.label)).FontSize(11).Bold().Grow(1).MinWidth(0).SingleLine()
+		ui.Text(c, a.tr(v.label)).FontSize(11).Bold().Grow(1).MinWidth(0).SingleLine().Tooltip(a.tr(v.label))
 		if v.page >= 0 && v.page != a.page {
-			if ui.Button(c, a.tr("View task")).Tooltip(a.tr(pages[v.page].title)).Clicked() {
+			action := "View task"
+			if result {
+				action = "View result"
+			}
+			if ui.Button(c, a.tr(action)).Tooltip(a.tr(pages[v.page].title)).Clicked() {
 				a.navigate(v.page)
 			}
+		}
+		if result && ui.Button(c.Key("dismiss-task"), a.tr("Dismiss")).Clicked() {
+			a.lastTask = taskReceipt{}
 		}
 		if v.stop != nil && (v.page != a.page || a.storageBusy()) && ui.Button(c, a.tr(v.action)).Disabled(v.disabled).Clicked() {
 			v.stop()
 		}
 		if a.library.problem != "" {
-			ui.Text(c, a.tr("History storage error")).FontSize(10).TextColor(t.Danger).Tooltip(a.library.problem)
+			if a.page == 14 {
+				ui.Text(c, a.tr("History storage error")).FontSize(10).TextColor(t.Danger).Tooltip(a.library.problem)
+			} else if ui.Button(c.Key("open-storage-error"), a.tr("History storage error")).TextColor(t.Danger).Tooltip(a.tr("Open settings")).Clicked() {
+				a.navigate(14)
+			}
 		} else if a.library.historyDisabled {
 			ui.Text(c, a.tr("History off")).FontSize(10).TextColor(t.TextMuted)
 		} else if a.library.store != nil {

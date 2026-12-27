@@ -17,6 +17,8 @@ type workspace struct {
 	dataDir         string
 	family, page    int
 	running         bool
+	canceling       bool
+	lastTask        taskReceipt
 	cancel          context.CancelFunc
 	done            chan diagnostic.Report
 	report          *diagnostic.Report
@@ -50,6 +52,7 @@ func (a *workspace) start() {
 	a.cancel = cancel
 	a.done = make(chan diagnostic.Report, 1)
 	a.running = true
+	a.canceling = false
 	a.report = nil
 	a.message = ""
 	family := []diagnostic.Family{diagnostic.Auto, diagnostic.IPv4, diagnostic.IPv6}[a.family]
@@ -63,6 +66,15 @@ func (a *workspace) collect() {
 	select {
 	case r := <-a.done:
 		a.running = false
+		a.canceling = false
+		outcome := taskResult(nil, "")
+		for _, step := range r.Steps {
+			if step.State == "Canceled" {
+				outcome = taskResult(nil, step.State)
+				break
+			}
+		}
+		a.receipt(0, outcome)
 		a.cancel = nil
 		a.done = nil
 		a.report = &r
@@ -159,9 +171,8 @@ func (a *workspace) diagnostics(c *ui.Context) {
 			ui.Row(c).Gap(10).Children(func() {
 				submit := ui.TextInput(c.Key("target"), &a.target).Label(a.tr("Target URL")).Placeholder(a.tr("example.com or https://host:443")).MaxLength(4096).Grow(1).Disabled(a.anyBusy()).Submitted()
 				if a.running {
-					if ui.Button(c.Key("cancel"), a.tr("Cancel")).Clicked() {
-						a.cancel()
-						a.message = "Canceling…"
+					if ui.Button(c.Key("cancel"), a.tr("Cancel")).Disabled(a.canceling).Clicked() {
+						a.cancelDiagnostic()
 					}
 				} else {
 					clicked := ui.PrimaryButton(c.Key("run"), a.tr("Run diagnostic")).Disabled(a.anyBusy() || a.closing).Clicked()

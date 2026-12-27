@@ -126,9 +126,9 @@ func (s *advancedState) stop() {
 		s.cancel()
 	}
 }
-func (s *advancedState) collect() {
+func (s *advancedState) collect() string {
 	if !s.busy {
-		return
+		return ""
 	}
 	v := &s.results[s.page-5]
 	for {
@@ -151,15 +151,22 @@ func (s *advancedState) collect() {
 				s.canceling = false
 				s.cancel = nil
 				s.events = nil
-				if e.err != nil {
+				state := ""
+				if len(v.reports) > 0 {
+					state = v.reports[len(v.reports)-1].State
+				}
+				label := taskResult(e.err, state)
+				if label == "Task canceled" {
+					v.message = label
+				} else if e.err != nil {
 					v.message = e.err.Error()
 				} else {
 					v.message = "Observation finished; inspect individual results."
 				}
-				return
+				return label
 			}
 		default:
-			return
+			return ""
 		}
 	}
 }

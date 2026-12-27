@@ -13,10 +13,17 @@ import (
 // tied to drawing frames, and at most one callback is outstanding.
 func (a *workspace) service(now time.Time) bool {
 	wasBusy := a.anyBusy()
+	if a.running || a.tools.busy || a.advanced.busy || a.network.busy || a.sessions.busy || a.storageBusy() {
+		a.lastTask = taskReceipt{}
+	}
 	changed := a.collectStorage()
 	a.collect()
-	a.tools.collect()
-	a.advanced.collect()
+	if result := a.tools.collect(); result != "" {
+		a.receipt(a.tools.job, result)
+	}
+	if result := a.advanced.collect(); result != "" {
+		a.receipt(a.advanced.page, result)
+	}
 	a.collectNetwork()
 	a.collectSession()
 	l := &a.library

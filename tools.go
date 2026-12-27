@@ -59,9 +59,9 @@ func (s *toolState) stop() {
 		s.cancel()
 	}
 }
-func (s *toolState) collect() {
+func (s *toolState) collect() string {
 	if !s.busy {
-		return
+		return ""
 	}
 	for {
 		select {
@@ -93,10 +93,13 @@ func (s *toolState) collect() {
 				default:
 					s.message = "Run completed"
 				}
-				return
+				if s.job == 3 && s.hold != nil {
+					return taskResult(e.err, s.hold.State)
+				}
+				return taskResult(e.err, "")
 			}
 		default:
-			return
+			return ""
 		}
 	}
 }

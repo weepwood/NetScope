@@ -118,6 +118,7 @@ func (a *workspace) collectStorage() bool {
 			return true
 		}
 		if r.kind == "export" {
+			a.receipt(1, taskResult(r.err, ""))
 			if errors.Is(r.err, context.Canceled) {
 				a.library.notice = "Export canceled"
 			} else if errors.Is(r.err, journal.ErrHistoryChanged) {
@@ -136,6 +137,9 @@ func (a *workspace) collectStorage() bool {
 			return true
 		}
 		s := &a.settings
+		if r.kind == "backup" || r.kind == "restore" || r.kind == "reopen" {
+			a.receipt(14, taskResult(r.err, ""))
+		}
 		if r.kind == "reopen" || r.kind == "check" {
 			a.finishLocalCheck(r, canceling)
 			return true

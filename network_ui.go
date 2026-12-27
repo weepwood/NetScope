@@ -233,12 +233,16 @@ func (a *workspace) collectNetwork() {
 				}
 			}
 			if e.done {
+				outcome := taskResult(e.err, s.finalState())
+				a.receipt(s.page, outcome)
 				s.labRunning = false
 				s.busy = false
 				s.canceling = false
 				s.cancel = nil
 				s.events = nil
-				if e.err != nil {
+				if outcome == "Task canceled" {
+					s.message[s.page-11] = outcome
+				} else if e.err != nil {
 					s.message[s.page-11] = e.err.Error()
 				} else {
 					s.message[s.page-11] = "Observation finished"

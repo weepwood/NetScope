@@ -48,6 +48,9 @@ func (a *workspace) revisit(forward bool) {
 }
 
 func (a *workspace) changePage(page int) {
+	if a.lastTask.page == page {
+		a.lastTask = taskReceipt{}
+	}
 	if a.storage.kind == "preview" || a.storage.kind == "check" {
 		a.cancelStorage()
 	}
