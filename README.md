@@ -4,17 +4,17 @@
 
 本地优先的原生网络诊断工作台。MyGo v0.11.1 / Go 1.27.3+，原生 UI，不依赖 Electron 或浏览器运行时。
 
-## 下载 [v0.14.0](https://github.com/weepwood/NetScope/releases/tag/v0.14.0)
+## 下载 [v0.15.0](https://github.com/weepwood/NetScope/releases/tag/v0.15.0)
 
 | 系统 | 安装包 |
 | --- | --- |
-| macOS 12 及以上，Apple 芯片 | [ARM64 DMG](https://github.com/weepwood/NetScope/releases/download/v0.14.0/NetScope-0.14.0-macOS-arm64.dmg) |
-| macOS 12 及以上，Intel 或 Apple 芯片 | [通用 DMG](https://github.com/weepwood/NetScope/releases/download/v0.14.0/NetScope-0.14.0-macOS-universal.dmg) · [通用 ZIP](https://github.com/weepwood/NetScope/releases/download/v0.14.0/NetScope-0.14.0-macOS-universal.zip) |
-| Windows x64 | [当前用户安装程序](https://github.com/weepwood/NetScope/releases/download/v0.14.0/netscope-setup-0.14.0-amd64.exe) |
+| macOS 12 及以上，Apple 芯片 | [ARM64 DMG](https://github.com/weepwood/NetScope/releases/download/v0.15.0/NetScope-0.15.0-macOS-arm64.dmg) |
+| macOS 12 及以上，Intel 或 Apple 芯片 | [通用 DMG](https://github.com/weepwood/NetScope/releases/download/v0.15.0/NetScope-0.15.0-macOS-universal.dmg) · [通用 ZIP](https://github.com/weepwood/NetScope/releases/download/v0.15.0/NetScope-0.15.0-macOS-universal.zip) |
+| Windows x64 | [当前用户安装程序](https://github.com/weepwood/NetScope/releases/download/v0.15.0/netscope-setup-0.15.0-amd64.exe) |
 
-升级前请在“设置”创建备份并另存。安装前核对 [SHA-256 清单](https://github.com/weepwood/NetScope/releases/download/v0.14.0/SHA256SUMS.txt)。macOS 仅有 ad-hoc 签名，未经 Apple Developer ID 签名和公证。Windows 未使用 Authenticode 签名。系统可能提示无法验证开发者。详见 [升级与校验](docs/RELEASE-v0.14.0.md)。
+升级前请在“设置”创建备份并另存。安装前核对 [SHA-256 清单](https://github.com/weepwood/NetScope/releases/download/v0.15.0/SHA256SUMS.txt)。macOS 仅有 ad-hoc 签名，未经 Apple Developer ID 签名和公证。Windows 未使用 Authenticode 签名。系统可能提示无法验证开发者。详见 [升级与校验](docs/RELEASE-v0.15.0.md)。
 
-![NetScope 中文首页，使用离线示例目标 example.test](docs/images/workspace-zh.png)
+![NetScope 中文首页，使用离线示例目标 example.test](docs/images/v15-home.png)
 
 ## 快速上手
 
@@ -22,7 +22,7 @@
 2. 用 **⌘K** 或 **Ctrl+K** 搜索工具，也可以输入“备份”“导出”“预设”等操作词。按 **F1** 查看快捷键。长报告用 **F4** 在输入区和结果之间跳转。
 3. 按 **F6** 回看历史，按 **F7** 打开监控，按 **F8** 管理本地数据。输入框占用焦点时，可以直接点击侧栏或标题栏按钮。
 
-更多用法见 [工作台操作指南](docs/P14.md)、[本地数据与恢复](docs/P13.md)、[跨平台验收](docs/QA.md) 和 [品牌规范](docs/BRAND.md)。
+更多用法见 [逐页操作指南](docs/P15.md)、[工作台快捷键](docs/P14.md)、[本地数据与恢复](docs/P13.md)、[跨平台验收](docs/QA.md) 和 [品牌规范](docs/BRAND.md)。
 
 ## 开发
 
@@ -38,6 +38,13 @@ go build -o netscope .
 ```
 
 从源码启动也会使用系统配置目录里的本地数据，启动时会执行保留策略。macOS 上可运行 `python3 scripts/test-macos-app.py`，在独立临时目录验证真实窗口、单实例、重启和数据库异常处理。其余检查命令见 [P13 验证方法](docs/P13.md#如何复验)。
+
+## P15 从历史到对照
+
+- 从“自定义日期”选择包含首尾两天的范围，按相同条件浏览、统计和导出。从一条记录“设为 A”，选择同一主机的另一条记录对比，交换或定位原记录。
+- 更改输入后，旧报告会保留提示。关闭报告不删除已有历史。监控支持状态筛选，IP 检查可隐藏本地地址。
+- 状态栏提示未应用的设置。会话保存失败可重试或明确放弃。普通退出或恢复前可核对尚未保存的内容。
+- 快速导航可以直接打开“归档”“对比”“日期”“备份”等区域。参见[逐页示例](docs/P15.md)。
 
 ## P14 桌面交互与稳定性
 
