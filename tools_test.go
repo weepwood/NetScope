@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -34,28 +35,30 @@ func TestProbeUIValidationAndCancel(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer l.Close()
-	go func() {
-		for {
-			c, e := l.Accept()
-			if e != nil {
-				return
-			}
-			c.Close()
-		}
-	}()
+	// Hold one loopback connection open until the UI cancels it. Rendering
+	// the next page under -race can outlast a short sampling run.
+	if err := tt.Click("TCP Hold"); err != nil {
+		t.Fatal(err)
+	}
 	a.tools.host = "127.0.0.1"
 	a.tools.port = fmt.Sprint(l.Addr().(*net.TCPAddr).Port)
 	if err := tt.Click("Start probe"); err != nil {
 		t.Fatal(err)
 	}
-	if !a.tools.busy {
-		t.Fatal("not running")
+	defer a.tools.stop()
+	if err := l.(*net.TCPListener).SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
 	}
+	c, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
 	if err := tt.Click("DNS Inspector"); err != nil {
 		t.Fatal(err)
 	}
 	if !a.tools.busy || a.page != 4 {
-		t.Fatal("navigation lost task")
+		t.Fatalf("navigation lost task: page=%d busy=%t status=%q", a.page, a.tools.busy, a.tools.message)
 	}
 	if err := tt.Click("Cancel task"); err != nil {
 		t.Fatal(err)
@@ -65,10 +68,45 @@ func TestProbeUIValidationAndCancel(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 		a.tools.collect()
 	}
-	if a.tools.busy || !strings.Contains(a.tools.message, "canceled") {
-		t.Fatal(a.tools.message)
+	if a.tools.busy || a.tools.hold == nil || a.tools.hold.State != "Canceled" || a.tools.message != "Observation canceled" {
+		t.Fatal(a.tools.hold, a.tools.message)
 	}
 }
+
+func TestCancelAfterFirstSample(t *testing.T) {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	host, port, err := net.SplitHostPort(l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only put the sampling timers on the test clock. MyGo shares rendering
+	// workers with the rest of the process.
+	synctest.Test(t, func(t *testing.T) {
+		a := &workspace{tools: toolState{host: host, port: port}}
+		a.tools.startProbe()
+		defer a.tools.stop()
+		if !a.tools.busy {
+			t.Fatal(a.tools.message)
+		}
+		event := <-a.tools.events
+		if event.sample == nil {
+			t.Fatal("missing first sample", event.err)
+		}
+		a.tools.samples = append(a.tools.samples, *event.sample)
+		a.navigate(4)
+		a.tools.stop()
+		synctest.Wait()
+		a.tools.collect()
+		if a.tools.busy || len(a.tools.samples) != 1 || !strings.Contains(a.tools.message, "canceled") {
+			t.Fatal(a.tools.message, a.tools.samples)
+		}
+	})
+}
+
 func TestDNSUIValidationAndLookup(t *testing.T) {
 	a := &workspace{page: 4, tools: toolState{dnsHost: "127.0.0.1"}}
 	tt := ui.NewTester(a.view, 1050, 720)

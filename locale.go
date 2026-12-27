@@ -300,6 +300,7 @@ var zh = map[string]string{
 	"Run a probe to see individual observations, percentiles and variation. TCP failure is not ICMP packet loss.":        "开始探测后显示逐次观测、百分位及波动。TCP 失败不等于 ICMP 丢包。",
 	"Run an authorized endpoint to inspect the actual connection and protocol evidence. No payload content is retained.": "检测已授权目标，查看真实连接和协议证据。不保存正文。",
 	"Run completed":           "检测完成",
+	"Task canceled":           "任务已取消",
 	"Run diagnostic":          "开始诊断",
 	"Run lookup":              "开始查询",
 	"Run observation":         "开始观测",

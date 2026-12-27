@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"sort"
@@ -82,9 +83,14 @@ func (s *toolState) collect() {
 				s.canceling = false
 				s.cancel = nil
 				s.events = nil
-				if e.err != nil {
+				switch {
+				case errors.Is(e.err, context.Canceled):
+					s.message = "Task canceled"
+				case e.err != nil:
 					s.message = e.err.Error()
-				} else {
+				case s.job == 3 && s.hold != nil && s.hold.State == "Canceled":
+					s.message = s.hold.Outcome
+				default:
 					s.message = "Run completed"
 				}
 				return
