@@ -10,6 +10,7 @@ import (
 )
 
 type historyState struct {
+	clearReview                           journal.ClearReview
 	scroll                                ui.ScrollState
 	retentionOpen                         bool
 	retentionImpact                       journal.RetentionImpact
@@ -53,7 +54,7 @@ func (l *libraryState) applyFilters() {
 }
 
 func (l *libraryState) resetFilters() {
-	l.historyState = historyState{history: journal.HistoryPage{Total: l.history.Total}}
+	l.historyState = historyState{history: journal.HistoryPage{ClearReview: l.history.ClearReview}}
 	l.applyFilters()
 }
 
@@ -63,7 +64,7 @@ func (l *libraryState) reloadHistory() {
 	l.selectedRecord = 0
 	l.scroll = ui.ScrollState{}
 	l.exportOpen = false
-	l.history = journal.HistoryPage{Total: l.history.Total, Filter: l.history.Filter}
+	l.history = journal.HistoryPage{ClearReview: l.history.ClearReview, Filter: l.history.Filter}
 	l.dirty = true
 	l.refresh()
 }
@@ -93,7 +94,7 @@ func (l *libraryState) movePage(older bool) {
 func (a *workspace) showMonitorHistory(task journal.Task) {
 	l := &a.library
 	a.navigate(1)
-	l.historyState = historyState{history: journal.HistoryPage{Total: l.history.Total}, filterTask: task.ID, filterTaskName: task.Name}
+	l.historyState = historyState{history: journal.HistoryPage{ClearReview: l.history.ClearReview}, filterTask: task.ID, filterTaskName: task.Name}
 	l.applyFilters()
 }
 

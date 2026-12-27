@@ -297,8 +297,19 @@ func (s *Store) restore(ctx context.Context, name string, preview *BackupPreview
 	if e != nil {
 		return "", e
 	}
-	if preview != nil && b.digest != preview.digest {
-		return "", ErrBackupChanged
+	if preview != nil {
+		if b.digest != preview.digest {
+			return "", ErrBackupChanged
+		}
+		// Reject an already stale review without creating an extra file.
+		// The transaction below checks again after writing the safety copy.
+		fresh, err := b.preview(ctx, s.db, name, time.Now())
+		if err != nil {
+			return "", err
+		}
+		if fresh != *preview {
+			return "", ErrBackupChanged
+		}
 	}
 	safety, e := s.saveBackup(ctx, safetyBackupPrefix)
 	if e != nil {

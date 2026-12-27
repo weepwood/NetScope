@@ -6,7 +6,22 @@ import (
 	"time"
 )
 
+// Store uses a single pooled SQLite connection. total_changes() observes its
+// own writes, while data_version observes commits by other connections. Read
+// both alongside the counts and verify again in the destructive transaction.
+const revisionColumns = "total_changes(), (SELECT data_version FROM pragma_data_version)"
+
+type dataRevision struct {
+	local, external int64
+}
+
+type ClearReview struct {
+	Total    int
+	revision dataRevision
+}
+
 type RetentionImpact struct {
+	revision          dataRevision
 	Days              int
 	At                time.Time
 	Records, Sessions int
@@ -19,7 +34,7 @@ func retentionImpact(ctx context.Context, q dbQuery, days int, at time.Time) (Re
 	cutoff := at.AddDate(0, 0, -days).UnixMilli()
 	v := RetentionImpact{Days: days, At: at}
 	err := q.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM records WHERE at_ms < ?),
-		(SELECT count(*) FROM sessions WHERE at_ms < ?)`, cutoff, cutoff).Scan(&v.Records, &v.Sessions)
+		(SELECT count(*) FROM sessions WHERE at_ms < ?), `+revisionColumns, cutoff, cutoff).Scan(&v.Records, &v.Sessions, &v.revision.local, &v.revision.external)
 	return v, err
 }
 
@@ -64,8 +79,8 @@ func (s *Store) setRetention(ctx context.Context, days int, at time.Time, previe
 	return tx.Commit()
 }
 
-func (s *Store) ClearReviewed(ctx context.Context, expected int) error {
-	if expected <= 0 {
+func (s *Store) ClearReviewed(ctx context.Context, expected ClearReview) error {
+	if expected.Total <= 0 {
 		return ErrHistoryChanged
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -73,11 +88,12 @@ func (s *Store) ClearReviewed(ctx context.Context, expected int) error {
 		return err
 	}
 	defer tx.Rollback()
-	var count int
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM records").Scan(&count); err != nil {
+	var current ClearReview
+	if err = tx.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM records), "+revisionColumns).
+		Scan(&current.Total, &current.revision.local, &current.revision.external); err != nil {
 		return err
 	}
-	if count != expected {
+	if current != expected {
 		return ErrHistoryChanged
 	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM records"); err != nil {

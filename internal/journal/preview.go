@@ -16,6 +16,7 @@ type DataCounts struct {
 // BackupPreview deliberately contains no record text, origins or session evidence.
 // The unexported digest binds the confirmation to the validated file contents.
 type BackupPreview struct {
+	revision                   dataRevision
 	Name                       string
 	Schema                     int
 	Created                    time.Time
@@ -47,8 +48,9 @@ func (b verifiedBackup) preview(ctx context.Context, q dbQuery, name string, now
 	var expiredLocalSessions int
 	err := q.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM records),
 		(SELECT count(*) FROM tasks), (SELECT count(*) FROM target_presets),
-		(SELECT count(*) FROM sessions), (SELECT count(*) FROM sessions WHERE at_ms < ?)`, cutoff).
-		Scan(&p.Current.Records, &p.Current.Tasks, &p.Current.Presets, &p.Current.Sessions, &expiredLocalSessions)
+		(SELECT count(*) FROM sessions), (SELECT count(*) FROM sessions WHERE at_ms < ?), `+revisionColumns, cutoff).
+		Scan(&p.Current.Records, &p.Current.Tasks, &p.Current.Presets, &p.Current.Sessions, &expiredLocalSessions,
+			&p.revision.local, &p.revision.external)
 	if err != nil {
 		return BackupPreview{}, err
 	}

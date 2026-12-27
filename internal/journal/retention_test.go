@@ -54,7 +54,13 @@ func TestRejectStaleDataClearsAndRetentionChanges(t *testing.T) {
 	if err = s.ApplyRetention(ctx, p); !errors.Is(err, ErrHistoryChanged) {
 		t.Fatal(err)
 	}
-	if err = s.ClearReviewed(ctx, 1); !errors.Is(err, ErrHistoryChanged) {
+	page, err := s.History(ctx, Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := page.ClearReview
+	stale.Total = 1
+	if err = s.ClearReviewed(ctx, stale); !errors.Is(err, ErrHistoryChanged) {
 		t.Fatal(err)
 	}
 	if n, err := s.Retention(ctx); err != nil || n != 30 {
@@ -63,7 +69,7 @@ func TestRejectStaleDataClearsAndRetentionChanges(t *testing.T) {
 	if n, err := s.Count(ctx); err != nil || n != 2 {
 		t.Fatal(n, err)
 	}
-	if err = s.ClearReviewed(ctx, 2); err != nil {
+	if err = s.ClearReviewed(ctx, page.ClearReview); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := s.Count(ctx); err != nil || n != 0 {

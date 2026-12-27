@@ -35,7 +35,7 @@ func csvSafe(s string) string {
 
 var markdownEscape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\\", "\\\\", "|", "\\|", "\r", " ", "\n", " ", "[", "\\[", "]", "\\]", "*", "\\*", "`", "\\`")
 
-var ErrHistoryChanged = errors.New("history changed, refresh the selection before exporting")
+var ErrHistoryChanged = errors.New("history changed, review the selection again")
 
 type recordSource func(func(*Record) error) error
 

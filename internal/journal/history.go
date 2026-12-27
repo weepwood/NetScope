@@ -10,10 +10,11 @@ const LatestLimit = 1000
 // HistoryPage keeps the visible rows, totals and export boundary from one
 // read transaction. ThroughID prevents later inserts from shifting a selection.
 type HistoryPage struct {
+	ClearReview
 	Filter                                     Filter
 	Records                                    []Record
 	HasNext                                    bool
-	Total, Matched                             int
+	Matched                                    int
 	OK, Failed, Partial, Canceled, Unavailable int
 }
 
@@ -92,9 +93,9 @@ func (s *Store) History(ctx context.Context, filter Filter) (HistoryPage, error)
 		count(*) FILTER (WHERE state='Failed'),
 		count(*) FILTER (WHERE state='Partial'),
 		count(*) FILTER (WHERE state='Canceled'),
-		count(*) FILTER (WHERE state='Unavailable')
+		count(*) FILTER (WHERE state='Unavailable'), `+revisionColumns+`
 		FROM records`+where, args...).Scan(&p.Total, &p.Filter.ThroughID, &p.Matched,
-		&p.OK, &p.Failed, &p.Partial, &p.Canceled, &p.Unavailable)
+		&p.OK, &p.Failed, &p.Partial, &p.Canceled, &p.Unavailable, &p.revision.local, &p.revision.external)
 	if err != nil {
 		return HistoryPage{}, err
 	}

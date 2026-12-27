@@ -18,6 +18,7 @@ func (l *libraryState) openRetention() {
 
 func (l *libraryState) resetRetention() {
 	l.confirmClear = false
+	l.clearReview = journal.ClearReview{}
 	l.confirmRetention = 0
 	l.retentionImpact = journal.RetentionImpact{}
 	for i, days := range retentionDays {
@@ -73,7 +74,7 @@ func (a *workspace) retentionDialog(c *ui.Context) {
 			}
 			ui.Divider(c)
 			if l.confirmClear {
-				ui.Textf(c, a.tr("Delete all %d observations, including those outside the current filters?"), l.history.Total).FontSize(13).Bold()
+				ui.Textf(c, a.tr("Delete all %d observations, including those outside the current filters?"), l.clearReview.Total).FontSize(13).Bold()
 				ui.Text(c, a.tr("Sessions, monitors, presets, backups and exports will remain.")).FontSize(12).TextColor(t.TextMuted)
 			}
 			ui.Row(c).Gap(8).Children(func() {
@@ -86,6 +87,7 @@ func (a *workspace) retentionDialog(c *ui.Context) {
 					}
 				} else if ui.Button(c, a.tr("Clear all records")).TextColor(t.Danger).Disabled(locked || l.confirmRetention != 0 || l.history.Total == 0).Clicked() {
 					l.confirmClear = true
+					l.clearReview = l.history.ClearReview
 				}
 				ui.Spacer(c)
 				if ui.Button(c, a.tr("Close")).Clicked() {
@@ -157,9 +159,9 @@ func (a *workspace) clearReviewed() {
 		return
 	}
 	l.clearPending = true
-	count := l.history.Total
+	review := l.clearReview
 	job := journalJob{kind: "clear observations", write: true, run: func(ctx context.Context, s *journal.Store) (any, error) {
-		return nil, s.ClearReviewed(ctx, count)
+		return nil, s.ClearReviewed(ctx, review)
 	}}
 	job.apply = func(_ any, err error) {
 		l.clearPending = false
