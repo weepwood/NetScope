@@ -70,7 +70,7 @@ jobs:
           if ($env:RELEASE_TAG -and "v$version" -cne $env:RELEASE_TAG) {
             throw "Release tag $env:RELEASE_TAG does not match mygo.json version $version"
           }
-          if ((Get-Content version.go -Raw) -cnotmatch ('(?m)^const appVersion = "' + [regex]::Escape($version) + '"\s*$')) {
+          if ((Get-Content internal/buildinfo/version.go -Raw) -cnotmatch ('(?m)^const Version = "' + [regex]::Escape($version) + '"\s*$')) {
             throw "version.go does not match mygo.json version $version"
           }
 

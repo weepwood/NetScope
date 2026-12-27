@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"time"
 
+	"netscope/internal/buildinfo"
+
 	xproxy "golang.org/x/net/proxy"
 )
 
@@ -242,7 +244,7 @@ func (e Engine) request(ctx context.Context, p prepared, route *url.URL, cl *htt
 		endError(ctx, &r, err)
 		return
 	}
-	req.Header.Set("User-Agent", "NetScope/0.13.1")
+	req.Header.Set("User-Agent", buildinfo.UserAgent)
 	req.Header.Set("Accept-Encoding", "identity")
 	if p.config.Mode == SSE {
 		req.Header.Set("Accept", "text/event-stream")

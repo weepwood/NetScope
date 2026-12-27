@@ -91,7 +91,9 @@ try {
     $env:RUNNER_TEMP = $temp
     $env:GITHUB_STEP_SUMMARY = Join-Path $temp 'summary.md'
     $env:GITHUB_REPOSITORY = 'fixture/local'
-    Copy-Item (Join-Path $root 'mygo.json'),(Join-Path $root 'version.go') -Destination $temp
+    Copy-Item (Join-Path $root 'mygo.json') -Destination $temp
+    New-Item -ItemType Directory -Path 'internal/buildinfo' -Force | Out-Null
+    Copy-Item (Join-Path $root 'internal/buildinfo/version.go') -Destination 'internal/buildinfo'
     $app = Join-Path $stage 'NetScope.exe'
     $bytes = [byte[]]::new(256)
     $bytes[0x3c] = 0x80

@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"netscope/internal/buildinfo"
 )
 
 const MiB = 1024 * 1024
@@ -252,7 +254,7 @@ func runTransfer(parent context.Context, c TransferConfig, u *url.URL, rt route,
 		r.Detail = "Request creation failed"
 		return
 	}
-	req.Header.Set("User-Agent", "NetScope/0.13.1")
+	req.Header.Set("User-Agent", buildinfo.UserAgent)
 	req.Header.Set("Accept-Encoding", "identity")
 	if c.Mode == "Upload" {
 		req.ContentLength = c.Limit

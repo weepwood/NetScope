@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"netscope/internal/buildinfo"
+
 	"github.com/coder/websocket"
 )
 
@@ -159,7 +161,7 @@ func runSSE(ctx context.Context, resp *http.Response, r *Report, t *recorder, ob
 }
 func runWS(ctx context.Context, cl *http.Client, p prepared, r *Report, t *recorder, observe func(string, Event)) {
 	h := http.Header{}
-	h.Set("User-Agent", "NetScope/0.13.1")
+	h.Set("User-Agent", buildinfo.UserAgent)
 	c, resp, err := websocket.Dial(ctx, p.target.String(), &websocket.DialOptions{HTTPClient: cl, HTTPHeader: h, CompressionMode: websocket.CompressionDisabled})
 	if resp != nil {
 		fillResponse(r, resp, t)
