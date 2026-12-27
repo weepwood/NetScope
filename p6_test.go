@@ -156,6 +156,27 @@ func TestSpeedInspector(t *testing.T) {
 	}
 	captureAdvanced(t, tt, "p6-speed-inspector")
 }
+
+// Repeat an interaction in the other language without persisting any
+// preference or changing whether an existing settings draft is dirty.
+func captureChinese(t *testing.T, a *workspace, tt *ui.Tester, name, label string) {
+	t.Helper()
+	lang, draft := a.prefs.Language, a.settings.draft.Language
+	defer func() {
+		a.prefs.Language, a.settings.draft.Language = lang, draft
+		tt.SetLocale(a.languageTag())
+	}()
+	a.prefs.Language = 1
+	if draft == lang {
+		a.settings.draft.Language = 1
+	}
+	tt.SetLocale(a.languageTag())
+	if translated := a.tr(label); translated == label || !tt.HasText(translated) {
+		t.Fatal(name, label, tt.Texts())
+	}
+	captureAdvanced(t, tt, "p15-"+name+"-zh")
+}
+
 func TestP6PageMatrix(t *testing.T) {
 	a := libraryWorkspace(t)
 	for lang := 0; lang <= 1; lang++ {
@@ -166,6 +187,9 @@ func TestP6PageMatrix(t *testing.T) {
 		for page, p := range pages {
 			a.navigate(page)
 			tt := ui.NewTester(a.view, 1050, 720)
+			tt.SetLocale(a.languageTag())
+			waitDB(t, a)
+			tt.Frame()
 			for _, dark := range []bool{false, true} {
 				tt.SetDark(dark)
 				tt.SetSize(1050, 720)

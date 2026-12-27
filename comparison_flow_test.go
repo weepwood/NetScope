@@ -56,6 +56,7 @@ func TestCompareFromHistoryAndLocateAcrossPages(t *testing.T) {
 	tt.SetSize(800, 560)
 	tt.Frame()
 	captureAdvanced(t, tt, "p15-comparison")
+	captureChinese(t, a, tt, "comparison", "Swap A/B")
 	click("Locate B")
 	if s.tab != 1 || s.offset != 0 || s.selected != rows[24].ID || s.baseline != rows[0].ID {
 		t.Fatal("missed candidate", s.tab, s.offset, s.selected)

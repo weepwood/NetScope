@@ -33,6 +33,7 @@ func TestCloseReviewProtectsUnsavedState(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 	captureAdvanced(t, tt, "p15-close-review")
+	captureChinese(t, a, tt, "close-review", "Keep working")
 	request(true)
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
@@ -100,6 +101,7 @@ func TestRestoreDoesNotSilentlyDiscardMemoryReport(t *testing.T) {
 		t.Fatal("unguarded restore")
 	}
 	captureAdvanced(t, tt, "p15-restore-memory")
+	captureChinese(t, a, tt, "restore-memory", "Discard this report when restoring")
 	accept := func() {
 		t.Helper()
 		if err := tt.Click("Discard this report when restoring"); err != nil || !a.sessionReadyForRestore() {

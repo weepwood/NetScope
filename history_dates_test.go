@@ -1,12 +1,73 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 	_ "time/tzdata"
 
 	"github.com/egoist/mygo/ui"
 )
+
+func TestHistoryCalendarFollowsAppliedLanguage(t *testing.T) {
+	a := libraryWorkspace(t)
+	a.navigate(1)
+	refreshDB(t, a)
+	d := &desktop{desktopProfile: desktopProfile{state: a}}
+	tt := ui.NewTester(a.view, 800, 560)
+	changes := 0
+	set := func(tags ...string) {
+		if len(tags) != 1 {
+			t.Fatal(tags)
+		}
+		changes++
+		tt.SetLocale(tags[0])
+	}
+	d.syncLanguage(set)
+	a.settings.initialized = true
+	a.settings.draft = a.prefs
+	a.settings.draft.Language = 1
+	d.syncLanguage(set)
+	a.discardSettings()
+	d.syncLanguage(set)
+	if changes != 1 || d.controlLanguage != "en" {
+		t.Fatal("draft changed native controls")
+	}
+	a.settings.draft.Language = 1
+	a.saveSettings()
+	waitDB(t, a)
+	d.syncLanguage(set)
+	if changes != 2 || d.controlLanguage != "zh-Hans" {
+		t.Fatal("saved language not applied", a.settings.applyNotice)
+	}
+	p := &a.library.datePicker
+	a.library.openDates(time.Date(2024, 2, 29, 12, 0, 0, 0, time.Local))
+	tt.Frame()
+	if err := tt.Click("选择开始日期"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	tt.Frame()
+	labels := strings.Join(tt.Texts(), " ")
+	if !strings.Contains(labels, "2024年2月") || strings.Contains(labels, "February") {
+		t.Fatal(labels)
+	}
+	captureAdvanced(t, tt, "p15-date-calendar-zh")
+	tt.Key(0, ui.KeyLeft)
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if !p.open || p.from.Day() != 28 || p.to.Day() != 29 || a.library.hasFilters() {
+		t.Fatal("keyboard selection changed applied filter", p, tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	a.settings.draft.Language = 0
+	a.saveSettings()
+	waitDB(t, a)
+	d.syncLanguage(set)
+	if changes != 3 || d.controlLanguage != "en" || p.open {
+		t.Fatal("language or dialog not reset")
+	}
+}
 
 func TestHistoryLocalCalendarDays(t *testing.T) {
 	for _, test := range []struct {

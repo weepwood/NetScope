@@ -134,6 +134,7 @@ func TestFailedSessionRequiresExplicitDiscard(t *testing.T) {
 		t.Fatal("missing review", tt.Texts())
 	}
 	captureAdvanced(t, tt, "p15-session-discard")
+	captureChinese(t, a, tt, "session-discard", "Discard unsaved report?")
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
 	if s.current != &r || !a.canRetrySessionSave() || a.dialogOpen() {

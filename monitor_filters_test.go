@@ -43,6 +43,7 @@ func TestMonitorScopesAndActivityReveal(t *testing.T) {
 		t.Fatal("scope incorrect", tt.Texts())
 	}
 	captureAdvanced(t, tt, "p15-monitor-filter")
+	captureChinese(t, a, tt, "monitor-filter", "Reset filters")
 	click("Search monitors")
 	tt.Type("02")
 	tt.Frame()
