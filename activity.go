@@ -20,11 +20,51 @@ func taskResult(err error, state string) string {
 		return "Task timed out"
 	case err != nil || state == "Failed":
 		return "Task stopped with an error"
-	case state == "Partial" || state == "Incomplete":
+	case state == "Partial" || state == "Incomplete" || state == "Limited" || state == "Unavailable":
 		return "Finished with warnings"
 	default:
 		return "Task finished"
 	}
+}
+
+// Summarize only the displayed outcomes. A successful last response cannot
+// erase an earlier failure. Do not change the transport evidence or the
+// stored status when the HTTP response itself reports an error.
+func addOutcome(previous, state string, httpStatus int) string {
+	if previous == "Canceled" || state == "Canceled" {
+		return "Canceled"
+	}
+	switch state {
+	case "OK", "Complete":
+		state = "OK"
+		if httpStatus >= 400 {
+			state = "Partial"
+		}
+	case "Failed", "Timeout":
+	default:
+		state = "Partial"
+	}
+	if previous != "" && previous != state {
+		return "Partial"
+	}
+	return state
+}
+
+func (s *toolState) finalState() string {
+	var state string
+	if s.job == 3 {
+		if s.hold != nil {
+			return s.hold.State
+		}
+		for _, sample := range s.samples {
+			state = addOutcome(state, string(sample.Status), 0)
+		}
+	} else {
+		for _, record := range s.records {
+			state = addOutcome(state, record.State, 0)
+		}
+	}
+	return state
 }
 
 func (a *workspace) receipt(page int, label string) {
@@ -54,8 +94,12 @@ func (s *networkState) finalState() string {
 			if s.labReport != nil {
 				return s.labReport.Protocol.State
 			}
-		} else if len(s.transfers) > 0 {
-			return s.transfers[len(s.transfers)-1].State
+		} else {
+			var state string
+			for _, r := range s.transfers {
+				state = addOutcome(state, r.State, r.Status)
+			}
+			return state
 		}
 	case 13:
 		if s.ip != nil {

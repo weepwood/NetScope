@@ -10,8 +10,64 @@ import (
 	"netscope/internal/diagnostic"
 	"netscope/internal/journal"
 	"netscope/internal/network"
+	"netscope/internal/probe"
 	"netscope/internal/protocol"
 )
+
+func TestAllDisplayedOutcomesContributeToTaskReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		first, last string
+		status      int
+		want        string
+	}{
+		{"Complete", "Complete", 204, "Task finished"},
+		{"Complete", "Complete", 503, "Finished with warnings"},
+		{"Failed", "Complete", 0, "Finished with warnings"},
+		{"Complete", "Failed", 200, "Finished with warnings"},
+		{"Failed", "Failed", 503, "Task stopped with an error"},
+		{"Timeout", "Timeout", 0, "Task timed out"},
+		{"Canceled", "Complete", 0, "Task canceled"},
+		{"Complete", "Limited", 200, "Finished with warnings"},
+	} {
+		worker := advancedState{busy: true, page: 5, events: make(chan advancedEvent, 3)}
+		worker.events <- advancedEvent{report: &protocol.Report{State: tc.first, Status: tc.status}}
+		worker.events <- advancedEvent{report: &protocol.Report{State: tc.last}}
+		worker.events <- advancedEvent{finished: true}
+		if got := worker.collect(); got != tc.want || worker.results[0].reports[0].State != tc.first {
+			t.Errorf("%+v produced %q or changed the original state", tc, got)
+		}
+	}
+	tools := toolState{busy: true, job: 3, events: make(chan toolEvent, 1), samples: []probe.Sample{{Status: probe.Timeout}, {Status: probe.OK}}}
+	tools.events <- toolEvent{finished: true}
+	if got := tools.collect(); got != "Finished with warnings" || tools.message != got {
+		t.Fatal(got, tools.message)
+	}
+	tools.job = 4
+	tools.records = []probe.DNSResult{{State: "No data"}, {State: "OK"}}
+	if got := tools.finalState(); got != "Partial" {
+		t.Fatal(got)
+	}
+	net := networkState{page: 12, transfers: []network.TransferReport{{State: "Failed"}, {State: "OK"}}}
+	if got := net.finalState(); got != "Partial" {
+		t.Fatal(got)
+	}
+}
+
+func TestErrorResponseKeepsTransportOutcomeInReport(t *testing.T) {
+	a := workspaceWithResults()
+	a.navigate(5)
+	r := &a.advanced.results[0].reports[0]
+	r.Status = 503
+	tt := ui.NewTester(a.view, 800, 560)
+	if !tt.HasText("HTTP 503 is an error response.") || r.State != "Complete" {
+		t.Fatal(tt.Texts())
+	}
+	a.prefs.Language = 1
+	tt.Frame()
+	if !tt.HasText("收到 HTTP 503 错误响应。") {
+		t.Fatal(tt.Texts())
+	}
+}
 
 func TestDiagnosticCancellationAndCrossPageReceipt(t *testing.T) {
 	for _, state := range []string{"OK", "Canceled"} {

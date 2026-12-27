@@ -72,8 +72,9 @@ func (a *workspace) spanDetail(span protocol.Span) string {
 
 func init() {
 	for key, value := range map[string]string{
-		"Handshake %d":             "第 %d 次握手",
-		"enter a valid target URL": "请输入有效的目标网址。",
+		"HTTP %d is an error response.": "收到 HTTP %d 错误响应。",
+		"Handshake %d":                  "第 %d 次握手",
+		"enter a valid target URL":      "请输入有效的目标网址。",
 		"invalid URL; no embedded credentials, fragment or zone ID": "网址无效。请移除登录信息、片段或区域标识。",
 		"expected http / https URL":                                 "请输入以 http:// 或 https:// 开头的网址。",
 		"expected ws / wss URL":                                     "请输入以 ws:// 或 wss:// 开头的网址。",

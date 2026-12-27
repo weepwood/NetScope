@@ -244,6 +244,8 @@ func (a *workspace) collectNetwork() {
 					s.message[s.page-11] = outcome
 				} else if e.err != nil {
 					s.message[s.page-11] = e.err.Error()
+				} else if outcome != "Task finished" {
+					s.message[s.page-11] = outcome
 				} else {
 					s.message[s.page-11] = "Observation finished"
 				}

@@ -152,14 +152,17 @@ func (s *advancedState) collect() string {
 				s.cancel = nil
 				s.events = nil
 				state := ""
-				if len(v.reports) > 0 {
-					state = v.reports[len(v.reports)-1].State
+				for i := range v.reports {
+					r := &v.reports[i]
+					state = addOutcome(state, r.State, r.Status)
 				}
 				label := taskResult(e.err, state)
 				if label == "Task canceled" {
 					v.message = label
 				} else if e.err != nil {
 					v.message = e.err.Error()
+				} else if label != "Task finished" {
+					v.message = label
 				} else {
 					v.message = "Observation finished; inspect individual results."
 				}
@@ -325,7 +328,10 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 						ui.Textf(c, a.tr("%s · %s"), a.tr(r.State), r.HTTPVersion).FontSize(11).TextColor(t.TextMuted)
 					})
 					if r.Status > 0 {
-						ui.Textf(c, a.tr("%d"), r.Status).Width(32).FontSize(12).Bold()
+						code := ui.Textf(c, a.tr("%d"), r.Status).Width(32).FontSize(12).Bold()
+						if r.Status >= 400 {
+							code.TextColor(t.Warning).Tooltip(fmt.Sprintf(a.tr("HTTP %d is an error response."), r.Status))
+						}
 					}
 					ui.Text(c, ms(r.Total)).Width(86).FontSize(11).FontFeatures("tnum")
 					if v.selected == i {
@@ -356,6 +362,8 @@ func (a *workspace) protocolReport(c *ui.Context, r protocol.Report) {
 	})
 	if r.Error != "" {
 		ui.Text(c, a.protocolMessage(r.Error)).FontSize(13).Bold().TextColor(t.Danger)
+	} else if r.Status >= 400 {
+		ui.Textf(c, a.tr("HTTP %d is an error response."), r.Status).FontSize(13).Bold().TextColor(t.Warning)
 	}
 	if r.Limit != "" {
 		ui.Text(c, a.protocolMessage(r.Limit)).FontSize(12).TextColor(t.TextMuted)

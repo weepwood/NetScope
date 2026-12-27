@@ -83,6 +83,7 @@ func (s *toolState) collect() string {
 				s.canceling = false
 				s.cancel = nil
 				s.events = nil
+				outcome := taskResult(e.err, s.finalState())
 				switch {
 				case errors.Is(e.err, context.Canceled):
 					s.message = "Task canceled"
@@ -90,13 +91,12 @@ func (s *toolState) collect() string {
 					s.message = e.err.Error()
 				case s.job == 3 && s.hold != nil && s.hold.State == "Canceled":
 					s.message = s.hold.Outcome
+				case outcome != "Task finished":
+					s.message = outcome
 				default:
 					s.message = "Run completed"
 				}
-				if s.job == 3 && s.hold != nil {
-					return taskResult(e.err, s.hold.State)
-				}
-				return taskResult(e.err, "")
+				return outcome
 			}
 		default:
 			return ""
