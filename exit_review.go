@@ -65,7 +65,7 @@ func (d *desktop) exitView(c *ui.Context) {
 					}
 					if draft && ui.Button(c, a.tr("Review settings")).Clicked() {
 						d.exitReview = false
-						a.openPrivacy()
+						a.reviewSettingsDraft()
 					}
 				})
 			}

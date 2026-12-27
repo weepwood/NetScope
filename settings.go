@@ -124,6 +124,17 @@ func (a *workspace) openPrivacy() {
 	a.settings.jumpToPrivacy, a.settings.jumpToBackup = true, false
 }
 
+// Start at the first changed section. A reminder about the appearance
+// must not land below the very controls the user needs to review.
+func (a *workspace) reviewSettingsDraft() {
+	a.navigate(14)
+	s := &a.settings
+	other := s.draft
+	other.SaveHistory = a.prefs.SaveHistory
+	s.jumpToPrivacy = other == a.prefs && s.draft.SaveHistory != a.prefs.SaveHistory
+	s.jumpToBackup, s.scroll.Y = false, 0
+}
+
 func (a *workspace) discardSettings() {
 	s := &a.settings
 	if s.saving {

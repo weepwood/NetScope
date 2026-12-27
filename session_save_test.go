@@ -62,6 +62,33 @@ func TestRetrySessionSaveWithoutRunningAgain(t *testing.T) {
 	}
 }
 
+func TestSessionSaveFailureLinksToRetryAcrossPages(t *testing.T) {
+	a := libraryWorkspace(t)
+	a.navigate(sessionPage)
+	r := archivedFixture(78)
+	s := &a.sessions
+	s.current, s.failedSave, s.memoryOnly = &r, &r, true
+	s.notice, a.library.problem = "Session not saved", "Session not saved"
+	tt := ui.NewTester(a.view, 800, 560)
+	for _, page := range []int{0, 14, sessionPage} {
+		if page == sessionPage {
+			s.tab = 1
+		} else {
+			a.navigate(page)
+		}
+		tt.Frame()
+		waitDB(t, a)
+		tt.Frame()
+		if err := tt.Click("Review session"); err != nil {
+			t.Fatal(page, err, tt.Texts())
+		}
+		tt.Frame()
+		if a.page != sessionPage || s.tab != 0 || !tt.HasText("Retry save") || tt.HasText("History storage error") || !a.canRetrySessionSave() || a.anyBusy() {
+			t.Fatal("missing recovery action or unexpected retry", page, tt.Texts())
+		}
+	}
+}
+
 func TestRetryRespectsPrivacyAndCurrentResult(t *testing.T) {
 	a := libraryWorkspace(t)
 	a.navigate(sessionPage)

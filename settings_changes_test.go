@@ -34,6 +34,32 @@ func TestSettingsReminderAndPrivacyDestination(t *testing.T) {
 	}
 }
 
+func TestSettingsReminderRevealsFirstEdit(t *testing.T) {
+	a, _ := backupWorkspace(t)
+	a.prefs.Language = 0
+	tt := ui.NewTester(a.view, 800, 560)
+	waitDB(t, a)
+	for _, alsoPrivacy := range []bool{false, true} {
+		s := &a.settings
+		s.draft = a.prefs
+		s.draft.Theme = (a.prefs.Theme + 1) % 3
+		if alsoPrivacy {
+			s.draft.SaveHistory = !a.prefs.SaveHistory
+		}
+		s.scroll.Y = 500
+		a.navigate(0)
+		tt.Frame()
+		if err := tt.Click("Unsaved settings"); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+		tt.Frame()
+		b, ok := tt.Find("Theme")
+		if a.page != 14 || !ok || b.Y < 75 || b.Y+b.H > 530 || s.scroll.Y != 0 || !a.settingsChanged() {
+			t.Fatal("appearance scrolled out of the review", b, s.scroll.Y, a.page)
+		}
+	}
+}
+
 func TestAppearanceChangePreservesToolInputs(t *testing.T) {
 	a := libraryWorkspace(t)
 	a.prefs = journal.DefaultPreferences()
