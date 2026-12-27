@@ -27,6 +27,7 @@ func TestServiceDelayHonorsOnlyScheduledWork(t *testing.T) {
 	}
 	l.scheduler.PauseAll()
 	a.page = 1
+	l.dirty = true
 	l.nextRefresh = now.Add(time.Second)
 	if d := a.serviceDelay(now); d != time.Second {
 		t.Fatal("did not respect refresh backoff", d)
@@ -50,6 +51,15 @@ func TestServiceDelayHonorsOnlyScheduledWork(t *testing.T) {
 
 func TestFrameWakesIdlePulseForNewWorkOnce(t *testing.T) {
 	a := libraryWorkspace(t)
+	// Startup loads a current snapshot. A completed write on another page
+	// invalidates it, but should not wake the home view just to refresh it.
+	if err := a.library.save([]journal.Record{{Kind: "TCP", Target: "fixture.test", State: "OK"}}); err != nil {
+		t.Fatal(err)
+	}
+	waitDB(t, a)
+	if !a.library.dirty || a.library.history.Total != 0 {
+		t.Fatal("expected a pending history refresh")
+	}
 	a.nativePulse = true
 	a.pulseWake = make(chan struct{}, 1)
 	a.pulseDue = time.Now().Add(idlePoll)
@@ -69,6 +79,9 @@ func TestFrameWakesIdlePulseForNewWorkOnce(t *testing.T) {
 		t.Fatal("expected history read")
 	}
 	waitDB(t, a)
+	if a.library.dirty || a.library.history.Total != 1 {
+		t.Fatal("the deferred record was not loaded")
+	}
 	a.pulseDue = time.Now().Add(idlePoll)
 	tt.Frame()
 	if len(a.pulseWake) != 0 {
