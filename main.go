@@ -185,12 +185,17 @@ func (a *workspace) diagnostics(c *ui.Context) {
 				ui.Spacer(c)
 				ui.Text(c, a.tr("15 s timeout")).FontSize(11).TextColor(t.TextMuted)
 			})
-			if a.message != "" {
+			if a.message != "" && !a.canceling {
 				ui.Text(c, a.tr(a.message)).FontSize(12).TextColor(t.Danger)
 			}
 		})
 		if a.running {
 			ui.Column(c).Padding(28).Gap(10).Radius(10).Border(1, t.Border).Children(func() {
+				if a.canceling {
+					ui.Text(c, a.tr("Canceling…")).FontSize(17).Bold()
+					ui.Text(c, a.tr("Waiting for the current step to stop.")).TextColor(t.TextMuted)
+					return
+				}
 				ui.Text(c, a.tr("Running diagnostic…")).FontSize(17).Bold()
 				ui.Text(c, a.tr("Resolving the target, connecting and reading response headers. You can cancel at any time.")).TextColor(t.TextMuted)
 			})
@@ -204,6 +209,9 @@ func (a *workspace) diagnostics(c *ui.Context) {
 func (a *workspace) reportView(c *ui.Context, r diagnostic.Report) {
 	t := c.Theme()
 	a.reportHeader(c, r)
+	if a.report == nil {
+		return
+	}
 	ui.Row(c).Gap(12).Children(func() {
 		values := []string{r.Address, measuredDuration(r.Total), "—"}
 		if r.Address == "" {

@@ -355,6 +355,9 @@ func (a *workspace) connectivity(c *ui.Context) {
 			return
 		}
 		if len(s.samples) == 0 {
+			if running {
+				return
+			}
 			ui.Column(c).Padding(24).Gap(6).Radius(10).Border(1, t.Border).Children(func() {
 				ui.Text(c, a.tr("Latency measurements")).FontSize(17).Bold()
 				ui.Text(c, a.tr("Run a probe to see individual observations, percentiles and variation. TCP failure is not ICMP packet loss.")).FontSize(12).TextColor(t.TextMuted)
@@ -631,7 +634,9 @@ func (a *workspace) dnsView(c *ui.Context) {
 			}
 		})
 		if len(s.records) == 0 {
-			ui.Text(c, a.tr("No DNS results yet")).TextColor(t.TextMuted)
+			if !(s.busy && s.job == 4) && s.dnsMessage == "" {
+				ui.Text(c, a.tr("No DNS results yet")).TextColor(t.TextMuted)
+			}
 			return
 		}
 		if a.resultHeading(c, 4, s.query, s.dnsEdited, s.busy && s.job == 4, nil) {

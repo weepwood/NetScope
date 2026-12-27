@@ -2,8 +2,10 @@ package main
 
 func init() {
 	for k, v := range map[string]string{
-		"Copy version":           "复制版本信息",
-		"Local data and privacy": "本地数据与隐私",
+		"MESSAGE (optional)":                    "消息（可选）",
+		"Waiting for the current step to stop.": "正在等待当前步骤停止。",
+		"Copy version":                          "复制版本信息",
+		"Local data and privacy":                "本地数据与隐私",
 		"History, saved sessions and settings stay on this device. Local data, backups and exports are unencrypted.": "历史记录、会话和设置保存在本机。本地数据库、备份和导出文件均未加密。",
 		"No telemetry. Running a tool or enabling a monitor can send requests to the selected service.":              "应用不收集遥测数据。运行工具或启用监控后，可能会向所选服务发送请求。",
 		"Privacy settings":     "隐私设置",

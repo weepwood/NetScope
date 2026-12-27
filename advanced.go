@@ -22,6 +22,10 @@ func (f *advancedForm) clearSignIn() {
 	f.user, f.password = "", ""
 }
 
+func (f *advancedForm) needsProxy(page int) bool {
+	return page == 7 || f.compare || f.localDNS || f.auth && (f.user != "" || f.password != "")
+}
+
 type liveEvent struct {
 	route string
 	event protocol.Event
@@ -230,7 +234,7 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 			}
 			if page != 6 && !(page == 5 && f.http3) {
 				proxyLabel := "PROXY (optional)"
-				if page == 7 {
+				if f.needsProxy(page) {
 					proxyLabel = "PROXY (required)"
 				}
 				ui.Text(c, a.tr(proxyLabel)).FontSize(11).Bold().TextColor(t.TextMuted)
@@ -257,6 +261,7 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 				}
 			}
 			if page == 9 {
+				ui.Text(c, a.tr("MESSAGE (optional)")).FontSize(11).Bold().TextColor(t.TextMuted)
 				ui.TextInput(c.Key("ws-message"), &f.message).Label(a.tr("Optional WebSocket text")).Placeholder(a.tr("Optional text to send once per route (cleared on run)")).MaxLength(4096).Disabled(locked)
 			}
 			ui.Row(c).Gap(12).Wrap().Children(func() {

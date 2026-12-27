@@ -176,9 +176,12 @@ func (a *workspace) reportHeader(c *ui.Context, r diagnostic.Report) {
 		if ui.Button(c, a.tr("Close report")).Tooltip(a.tr("Hide this report without deleting any history.")).Clicked() {
 			a.report = nil
 			a.reportNote = ""
-			a.readers[0].scroll.Y = 0
+			a.readers[0] = resultViewport{}
 		}
 	})
+	if a.report == nil {
+		return
+	}
 	line, state := a.diagnosticSummary(r)
 	ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 		ui.Box(c).Size(7, 7).Radius(4).Background(statusColor(t, state))

@@ -74,7 +74,7 @@ func (a *workspace) protocolGuide(c *ui.Context, page int, f *advancedForm, inva
 		title = "Check your input"
 	} else if strings.TrimSpace(f.target) == "" {
 		title = "Enter a target to begin"
-	} else if page == 7 && strings.TrimSpace(f.proxy) == "" {
+	} else if f.needsProxy(page) && strings.TrimSpace(f.proxy) == "" {
 		title = "Proxy address required"
 	}
 	t := c.Theme()

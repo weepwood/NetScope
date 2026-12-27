@@ -131,3 +131,29 @@ func TestProtocolGuideAndProgrammaticEdits(t *testing.T) {
 		t.Fatal("settings silently changed the deadline under an existing result")
 	}
 }
+
+func TestComparisonRequiresProxyAcrossForms(t *testing.T) {
+	for _, page := range []int{5, 8, 9} {
+		a := &workspace{page: page}
+		f := a.advanced.form(page)
+		f.target = "https://input.test"
+		tt := ui.NewTester(a.view, 800, 560)
+		if !tt.HasText("PROXY (optional)") {
+			t.Fatal(page, tt.Texts())
+		}
+		if err := tt.Click("Compare direct + proxy"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if !tt.HasText("PROXY (required)") || !tt.HasText("Proxy address required") || a.anyBusy() {
+			t.Fatal(page, tt.Texts())
+		}
+		if err := tt.Click("Compare direct + proxy"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if !tt.HasText("PROXY (optional)") || tt.HasText("Proxy address required") {
+			t.Fatal(page, tt.Texts())
+		}
+	}
+}
