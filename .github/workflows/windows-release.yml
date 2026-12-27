@@ -8,7 +8,7 @@ on:
         required: false
         type: string
       verify_only:
-        description: Run tests and the install smoke test only. Uncheck to publish to the specified release.
+        description: Verify only. Uncheck only to replace the Windows asset on an existing draft from the matching tag.
         type: boolean
         default: true
 
