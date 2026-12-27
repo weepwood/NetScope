@@ -9,6 +9,13 @@ import (
 
 func (a *workspace) sidebar(c *ui.Context) {
 	t := c.Theme()
+	_, h := c.Size()
+	compact := h < 690
+	short := h < 610
+	itemGap := float32(2)
+	if short {
+		itemGap = 1
+	}
 	ui.Column(c.Key("sidebar")).Width(196).Shrink(0).Padding(10, 10, 8, 10).Gap(7).Background(t.Surface).BorderEndWidth(1).BorderColor(t.Border).Children(func() {
 		ui.Row(c).Padding(6, 4).Gap(9).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Size(32, 32).Radius(9).Background(t.Accent).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
@@ -16,7 +23,11 @@ func (a *workspace) sidebar(c *ui.Context) {
 			})
 			ui.Column(c).Grow(1).Gap(2).Children(func() {
 				ui.Text(c, "NetScope").FontSize(19).Bold().SingleLine()
-				ui.Text(c, a.tr("Network diagnostics")).FontSize(10).TextColor(t.TextMuted).SingleLine()
+				subtitle := a.tr("Network diagnostics")
+				if short {
+					subtitle = "v" + appVersion + " · " + a.tr("LOCAL ONLY")
+				}
+				ui.Text(c, subtitle).FontSize(10).TextColor(t.TextMuted).SingleLine()
 			})
 		})
 		if ui.Button(c.Key("open-command"), a.tr("Quick navigation")+"  ·  "+shortcutLabel()).Tooltip(a.tr("Search and open a tool")).Clicked() {
@@ -24,8 +35,6 @@ func (a *workspace) sidebar(c *ui.Context) {
 		}
 		ui.Divider(c)
 		current := strconv.Itoa(a.page)
-		_, h := c.Size()
-		compact := h < 690
 		reveal := a.trail.reveal || compact != a.trail.compact
 		a.trail.reveal, a.trail.compact = false, compact
 		if ui.Sidebar(c.Key("navigation"), &current, func() {
@@ -39,7 +48,7 @@ func (a *workspace) sidebar(c *ui.Context) {
 						}
 						item := ui.SidebarItem(c, strconv.Itoa(id), navIcons[spec.icon], a.tr(label)).Padding(4, 8).Gap(7).Radius(7).Tooltip(a.tr(spec.title))
 						if compact {
-							item.Padding(2, 8)
+							item.Padding(1, 8).MinHeight(21)
 						}
 						if reveal && id == a.page {
 							item.ScrollIntoView()
@@ -58,10 +67,13 @@ func (a *workspace) sidebar(c *ui.Context) {
 					sectionElement.Margin(6, 0, 0, 0)
 				}
 			}
-		}).Grow(1).Padding(4, 4).Gap(2).Changed() {
+		}).Grow(1).Padding(4, 4).Gap(itemGap).Changed() {
 			if n, e := strconv.Atoi(current); e == nil {
 				a.navigate(n)
 			}
+		}
+		if short {
+			return
 		}
 		ui.Divider(c)
 		ui.Row(c).Padding(4, 2).Gap(6).AlignItems(ui.Center).Children(func() {
