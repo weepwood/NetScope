@@ -14,6 +14,8 @@ import (
 type storageResult struct {
 	kind, path, safety string
 	preview            journal.BackupPreview
+	check              journal.StorageCheck
+	opened             *journal.Store
 	count              int
 	err                error
 }
@@ -32,10 +34,13 @@ func (a *workspace) cancelStorage() {
 	}
 }
 func (a *workspace) storageLocked() bool {
-	return a.closing || a.anyBusy() || a.library.scheduler.EnabledCount() > 0 || a.library.store == nil || a.library.db.Pending() > 0
+	return a.library.store == nil || a.storageInUse()
+}
+func (a *workspace) storageInUse() bool {
+	return a.closing || a.anyBusy() || a.library.scheduler.EnabledCount() > 0 || a.library.db.Pending() > 0
 }
 func (a *workspace) startStorage(kind string, fn func(context.Context, *journal.Store) storageResult) bool {
-	if a.storageLocked() {
+	if a.storageInUse() || (a.library.store == nil) != (kind == "reopen") {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -103,6 +108,10 @@ func (a *workspace) collectStorage() bool {
 	case r := <-a.storage.done:
 		canceling := a.storage.canceling
 		a.storage = storageJob{}
+		if r.kind == "reopen" && r.opened != nil && (a.closing || canceling) {
+			r.opened.Close()
+			r.err = context.Canceled
+		}
 		if a.closing {
 			return true
 		}
@@ -124,6 +133,10 @@ func (a *workspace) collectStorage() bool {
 			return true
 		}
 		s := &a.settings
+		if r.kind == "reopen" || r.kind == "check" {
+			a.finishLocalCheck(r, canceling)
+			return true
+		}
 		if r.kind == "preview" && (a.page != 14 || s.confirmName == "" || s.confirmName != s.selected) {
 			s.resetRestore()
 			s.notice = ""

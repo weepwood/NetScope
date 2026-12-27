@@ -14,6 +14,7 @@ import (
 
 type workspace struct {
 	target, message string
+	dataDir         string
 	family, page    int
 	running         bool
 	cancel          context.CancelFunc
@@ -246,6 +247,17 @@ func (a *workspace) reportView(c *ui.Context, r diagnostic.Report) {
 func (a *workspace) historyView(c *ui.Context) {
 	t := c.Theme()
 	ui.Scroll(c.Key("history-scroll")).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
+		if a.library.problem != "" {
+			ui.Text(c, a.tr("Local database unavailable")).FontSize(16).Bold().TextColor(t.Warning)
+			ui.Text(c, a.tr("Check local storage in Settings. Temporary reports are never written back.")).FontSize(12).TextColor(t.TextMuted)
+			if ui.Button(c, a.tr("Open settings")).Clicked() {
+				a.navigate(14)
+			}
+		}
+		if a.library.historyDisabled {
+			ui.Text(c, a.tr("History off")).FontSize(12).TextColor(t.TextMuted)
+			return
+		}
 		ui.Row(c).Children(func() {
 			ui.Textf(c, a.tr("%d / 30 runs"), len(a.history)).Bold()
 			ui.Spacer(c)
@@ -286,24 +298,8 @@ func main() {
 		return
 	}
 	defer lock.Close()
-	state.prefs = journal.DefaultPreferences()
-	store, err := journal.Open(dir)
-	if err != nil {
-		state.library.problem = err.Error()
-	} else {
-		state.library.init(store)
-		defer store.Close()
-		ctx, cancel := dbContext()
-		p, e := store.Preferences(ctx)
-		cancel()
-		if e == nil {
-			state.prefs = p
-		} else {
-			state.library.fail(e)
-			state.prefs.SaveHistory = false
-		}
-	}
-	state.applyPreferences()
+	state.openLocalData(dir)
+	defer state.closeLocalData()
 	state.tools.onComplete = state.library.recordTools
 	state.advanced.onReport = state.library.recordProtocol
 	app.WhenReady(func() {

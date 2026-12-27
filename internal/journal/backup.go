@@ -130,15 +130,24 @@ func (b Snapshot) validate() error {
 func (s *Store) snapshot(ctx context.Context) (Snapshot, error) {
 	// The application owns an instance lock. A read transaction ensures the
 	// snapshot is internally consistent even if another database client writes.
-	b := Snapshot{Schema: 4, Created: time.Now()}
 	tx, e := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if e != nil {
-		return b, e
+		return Snapshot{}, e
 	}
 	defer tx.Rollback()
-	if e = tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='retention_days'").Scan(&b.Retention); e != nil {
+	b, e := readSnapshot(ctx, tx)
+	if e != nil {
+		return Snapshot{}, e
+	}
+	return b, tx.Commit()
+}
+
+func readSnapshot(ctx context.Context, tx *sql.Tx) (Snapshot, error) {
+	b := Snapshot{Schema: 4, Created: time.Now()}
+	if e := tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='retention_days'").Scan(&b.Retention); e != nil {
 		return b, e
 	}
+	var e error
 	b.Preferences, e = readPreferences(ctx, tx)
 	if e != nil {
 		return b, e
@@ -198,7 +207,7 @@ func (s *Store) snapshot(ctx context.Context) (Snapshot, error) {
 	if e = b.validate(); e != nil {
 		return b, e
 	}
-	return b, tx.Commit()
+	return b, nil
 }
 func (s *Store) Backup(ctx context.Context) (string, error) {
 	b, e := s.snapshot(ctx)

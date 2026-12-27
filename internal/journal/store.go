@@ -59,6 +59,13 @@ func OpenDefault() (*Store, error) {
 	return Open(dir)
 }
 func Open(dir string) (*Store, error) {
+	return OpenContext(context.Background(), dir)
+}
+
+func OpenContext(parent context.Context, dir string) (*Store, error) {
+	if err := parent.Err(); err != nil {
+		return nil, err
+	}
 	if e := privateDir(dir); e != nil {
 		return nil, e
 	}
@@ -75,7 +82,7 @@ func Open(dir string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	s := &Store{db: db, Dir: dir}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
 	if _, e = db.ExecContext(ctx, "PRAGMA busy_timeout=750; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;"); e != nil {
 		db.Close()

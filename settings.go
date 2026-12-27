@@ -19,6 +19,8 @@ type settingsState struct {
 	confirm                               bool
 	confirmName                           string
 	preview                               journal.BackupPreview
+	check                                 journal.StorageCheck
+	showCheck                             bool
 	notice                                string
 }
 
@@ -38,6 +40,7 @@ func (a *workspace) applyPreferences() {
 	a.advanced.configuredDefaults = true
 	a.advanced.keepPrevious = a.prefs.SaveHistory
 	if !a.prefs.SaveHistory {
+		a.history = nil
 		a.library.scheduler.PauseAll()
 		for i := range a.advanced.results {
 			a.advanced.results[i].previous = nil
@@ -96,9 +99,6 @@ func (a *workspace) saveSettings() {
 	apply := func() {
 		a.prefs = draft
 		a.applyPreferences()
-		if !a.prefs.SaveHistory {
-			a.history = nil
-		}
 		s.notice = "Preferences applied"
 		if a.library.store == nil {
 			s.notice = "Preferences applied for this session only"
@@ -161,7 +161,11 @@ func (a *workspace) settingsView(c *ui.Context) {
 			ui.Divider(c)
 			ui.Text(c, a.tr("Privacy")).FontSize(16).Bold()
 			ui.Checkbox(c.Key("history-enabled"), &s.draft.SaveHistory, a.tr("Save diagnostic history")).Disabled(locked)
-			ui.Text(c, a.tr("Disabling history prevents new records and monitoring; existing history remains.")).FontSize(11).TextColor(t.TextMuted)
+			if a.library.store == nil {
+				ui.Text(c, a.tr("Only temporary connection reports can be kept until the database reopens or the app closes.")).FontSize(11).TextColor(t.TextMuted)
+			} else {
+				ui.Text(c, a.tr("Disabling history prevents new records and monitoring; existing history remains.")).FontSize(11).TextColor(t.TextMuted)
+			}
 			if locked {
 				ui.Text(c, a.tr("Pause monitors and finish active tasks before changing settings.")).FontSize(11).TextColor(t.TextMuted)
 			}
@@ -176,10 +180,19 @@ func (a *workspace) settingsView(c *ui.Context) {
 			})
 		})
 		ui.Column(c).Padding(14).Gap(10).Radius(9).Border(1, t.Border).Background(t.Surface).Children(func() {
-			ui.Text(c, a.tr("Backup and recovery")).FontSize(16).Bold()
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, a.tr("Backup and recovery")).FontSize(16).Bold().Grow(1)
+				if a.library.store != nil && ui.Button(c, a.tr("Check storage")).Disabled(a.storageLocked()).Clicked() {
+					a.checkLocalData()
+				}
+			})
 			if a.library.store == nil {
-				ui.Text(c, a.tr("Local database unavailable")).FontSize(12).TextColor(t.TextMuted)
+				a.localDataUnavailable(c)
 				return
+			}
+			if a.library.problem != "" {
+				ui.Text(c, a.tr("Last storage error")).FontSize(12).Bold().TextColor(t.Warning).Tooltip(a.library.problem)
+				ui.Text(c, a.library.problem).FontSize(11).SingleLine().TextColor(t.TextMuted).Tooltip(a.library.problem)
 			}
 			ui.Text(c, a.tr("Logical JSON backups contain history, sessions, monitors, presets and preferences. They are not encrypted.")).FontSize(11).TextColor(t.TextMuted)
 			path := filepath.Join(a.library.store.Dir, "backups")
@@ -213,6 +226,8 @@ func (a *workspace) settingsView(c *ui.Context) {
 	})
 	if s.confirm {
 		a.restoreDialog(c)
+	} else if s.showCheck {
+		a.storageCheckDialog(c)
 	}
 }
 func (a *workspace) restoreSelected() {
@@ -229,12 +244,6 @@ func (a *workspace) restoreSelected() {
 }
 func (a *workspace) finishRestore(safety string) {
 	s := &a.settings
-	store := a.library.store
-	a.library.closeDB()
-	// No result may be persisted under the previous privacy policy while
-	// the restored preferences are still being read.
-	a.library = libraryState{reloading: true, historyDisabled: true}
-	a.history = nil
 	a.analysis = analysisState{}
 	a.sessions = sessionState{}
 	a.report = nil
@@ -252,22 +261,8 @@ func (a *workspace) finishRestore(safety string) {
 	a.network.speedIndex = 0
 	a.network.ip = nil
 	a.network.labReport = nil
-	s.resetRestore()
-	s.backupsLoaded = false
-	s.loadingBackups = false
 	s.notice = "Restore completed; reloading local workspace…"
-	a.library.initAsync(store, func(p journal.Preferences, e error) {
-		a.library.reloading = false
-		if e != nil {
-			a.library.fail(e)
-			p = journal.DefaultPreferences()
-			p.SaveHistory = false
-		}
-		a.prefs = p
-		a.applyPreferences()
-		s.draft = a.prefs
-		s.backupsLoaded = false
-		a.refreshBackups()
+	a.reloadLocalData(a.library.store, func(e error) {
 		label := "Restore complete; safety backup"
 		if e != nil {
 			label = "Restored, but settings could not be loaded. History is off. Safety backup"

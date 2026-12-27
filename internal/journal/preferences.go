@@ -42,7 +42,9 @@ func readPreferences(ctx context.Context, q dbQuery) (Preferences, error) {
 		return p, e
 	}
 	defer rows.Close()
+	found, historyFound := false, false
 	for rows.Next() {
+		found = true
 		var key string
 		var v int
 		if e = rows.Scan(&key, &v); e != nil {
@@ -58,6 +60,7 @@ func readPreferences(ctx context.Context, q dbQuery) (Preferences, error) {
 		case "deadline":
 			p.Deadline = v
 		case "save_history":
+			historyFound = true
 			if v != 0 && v != 1 {
 				return p, errors.New("invalid history preference")
 			}
@@ -66,6 +69,12 @@ func readPreferences(ctx context.Context, q dbQuery) (Preferences, error) {
 	}
 	if e = rows.Err(); e != nil {
 		return p, e
+	}
+	// A database with no saved preferences is a first run. Once settings
+	// have been saved together, a missing privacy key is not an opt-in.
+	if found && !historyFound {
+		p.SaveHistory = false
+		return p, errors.New("missing history preference")
 	}
 	return p, p.Validate()
 }
