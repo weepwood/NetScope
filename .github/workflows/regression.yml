@@ -56,7 +56,7 @@ jobs:
             ${{ runner.temp }}/screens/p15-*.png
           if-no-files-found: ignore
           retention-days: 1
-      - name: Cross-read v0.13.1 SQLite and JSON in six time zones
+      - name: Cross-read v0.13.1 and v0.14.0 SQLite and JSON in six time zones
         run: bash scripts/test-backup-compat.sh
       - name: Exercise real windows in disposable homes
         run: python3 scripts/test-macos-app.py
