@@ -103,6 +103,10 @@ func (d *desktop) retryOpen() {
 	go func() {
 		defer close(out)
 		next := openProfile(directory, done)
+		if next.state == nil && next.err == nil {
+			// Aborted before opening the profile. No result to hand off.
+			return
+		}
 		select {
 		case out <- next:
 		case <-done:
