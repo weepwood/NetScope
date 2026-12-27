@@ -62,6 +62,10 @@ func TestTransferAndLocalLabAreIndependent(t *testing.T) {
 		t.Fatal("receipt missed local lab", a.page, tt.Texts())
 	}
 	click("3%")
+	click("60 ms")
+	if s.labDelay != 3 || s.labJitter != 0 {
+		t.Fatal("narrow delay control overlapped the jitter field", s.labDelay, s.labJitter)
+	}
 	if !s.labEdited || s.transferEdited || s.labMessage != "" || !tt.HasText(earlierReport) {
 		t.Fatal("lab edit leaked", tt.Texts())
 	}

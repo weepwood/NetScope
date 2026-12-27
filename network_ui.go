@@ -629,19 +629,35 @@ func (a *workspace) localLabView(c *ui.Context) {
 			}
 		})
 		ui.Text(c, a.tr("Starts a temporary HTTP/3 server and sends one request through a local UDP relay. No public endpoint, system route, firewall or proxy settings are touched.")).FontSize(11).TextColor(t.TextMuted)
-		ui.Row(c).Gap(8).Wrap().Children(func() {
-			ui.Column(c).Grow(1).MinWidth(130).Gap(4).Children(func() {
-				ui.Text(c, a.tr("Packet loss")).FontSize(11).TextColor(t.TextMuted)
-				ui.Segmented(c.Key("lab-loss"), &s.labLoss, "0%", "1%", "3%", "5%").Disabled(locked)
-			})
-			ui.Column(c).Grow(1).MinWidth(130).Gap(4).Children(func() {
-				ui.Text(c, a.tr("Added delay")).FontSize(11).TextColor(t.TextMuted)
-				ui.Segmented(c.Key("lab-delay"), &s.labDelay, "0 ms", "10 ms", "30 ms", "60 ms").Disabled(locked)
-			})
-			ui.Column(c).Grow(1).MinWidth(130).Gap(4).Children(func() {
-				ui.Text(c, a.tr("Jitter")).FontSize(11).TextColor(t.TextMuted)
-				ui.Segmented(c.Key("lab-jitter"), &s.labJitter, "0 ms", "5 ms", "15 ms", "30 ms").Disabled(locked)
-			})
+		// A four-option time selector needs more than a third of the
+		// available width at 800 px. Stack the controls before they overlap.
+		width, _ := c.Size()
+		compact := width < 1080
+		var group ui.Element
+		if compact {
+			group = ui.Column(c.Key("lab-compact")).Gap(6)
+		} else {
+			group = ui.Row(c.Key("lab-options")).Gap(8)
+		}
+		group.Children(func() {
+			choice := func(key, label string, selected *int, options ...string) {
+				var box ui.Element
+				if compact {
+					box = ui.Row(c.Key(key + "-field")).AlignItems(ui.Center).Gap(8)
+				} else {
+					box = ui.Column(c.Key(key + "-field")).Grow(1).Gap(4)
+				}
+				box.Children(func() {
+					title := ui.Text(c, label).FontSize(11).TextColor(t.TextMuted)
+					if compact {
+						title.Width(112)
+					}
+					ui.Segmented(c.Key(key), selected, options...).Label(label).Disabled(locked)
+				})
+			}
+			choice("lab-loss", a.tr("Packet loss"), &s.labLoss, "0%", "1%", "3%", "5%")
+			choice("lab-delay", a.tr("Added delay"), &s.labDelay, "0 ms", "10 ms", "30 ms", "60 ms")
+			choice("lab-jitter", a.tr("Jitter"), &s.labJitter, "0 ms", "5 ms", "15 ms", "30 ms")
 		})
 		ui.Text(c, a.tr("Fixed seed · maximum 4,096 UDP packets · 8 MiB · 5 s request deadline · 20% loss ceiling. Packet reordering, TCP stream corruption and operating-system packet shaping are not simulated.")).FontSize(10).TextColor(t.TextMuted)
 		if loss != s.labLoss || delay != s.labDelay || jitter != s.labJitter {
