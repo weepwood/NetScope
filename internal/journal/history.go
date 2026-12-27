@@ -126,8 +126,9 @@ const (
 // lastID includes rows outside the active filters.
 type ExportSelection struct {
 	Filter
-	lastID   int64
-	revision dataRevision
+	SummaryOnly bool
+	lastID      int64
+	revision    dataRevision
 }
 
 // ExportFilter returns the exact range and expected number of rows. The

@@ -17,6 +17,7 @@ type storageResult struct {
 	check              journal.StorageCheck
 	opened             *journal.Store
 	count              int
+	summary            bool
 	err                error
 }
 type storageJob struct {
@@ -88,12 +89,13 @@ func (a *workspace) startExport(format string) {
 		return
 	}
 	f := l.history.ExportFilter(journal.ExportScope(l.exportScope))
+	f.SummaryOnly = l.exportSummary
 	if f.Limit <= 0 || f.Limit > journal.MaxRecords {
 		return
 	}
 	if a.startStorage("export", func(ctx context.Context, s *journal.Store) storageResult {
 		path, e := s.ExportHistory(ctx, format, f)
-		return storageResult{path: path, count: f.Limit, err: e}
+		return storageResult{path: path, count: f.Limit, summary: f.SummaryOnly, err: e}
 	}) {
 		l.exportOpen = false
 		l.exportPath = ""
@@ -127,6 +129,7 @@ func (a *workspace) collectStorage() bool {
 			} else {
 				a.library.exportPath = r.path
 				a.library.exportCount = r.count
+				a.library.summaryReceipt = r.summary
 				a.library.notice = ""
 				a.library.scroll.Y = 0
 			}

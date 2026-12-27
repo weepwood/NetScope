@@ -309,3 +309,39 @@ func TestPeriodFilterAndEmptyLastPage(t *testing.T) {
 		t.Fatal("empty last page not reset")
 	}
 }
+
+func TestHistoryExportCountsOnlyFromDialog(t *testing.T) {
+	a := historyFixture(t, 115)
+	a.prefs = journal.DefaultPreferences()
+	a.applyPreferences()
+	l := &a.library
+	tt := ui.NewTester(a.view, 800, 560)
+	tt.SetDark(true)
+	for _, label := range []string{"导出…", "当前页", "仅统计各工具的状态数量", "CSV"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+	}
+	if !tt.HasText("已选 50 / 115 条") || !tt.HasText("导出 CSV 统计") || !l.exportSummary {
+		t.Fatal(tt.Texts())
+	}
+	captureAdvanced(t, tt, "summary-export-zh")
+	if err := tt.Click("导出 CSV 统计"); err != nil {
+		t.Fatal(err)
+	}
+	waitStorage(t, a)
+	tt.SetSize(800, 560)
+	if !tt.HasText("已导出统计 · 共 50 条观测") || !l.summaryReceipt {
+		t.Fatal(tt.Texts())
+	}
+	raw, err := os.ReadFile(l.exportPath)
+	if err != nil || !strings.Contains(string(raw), "HTTP,50,") || strings.Contains(string(raw), "service-") {
+		t.Fatal("unexpected summary", string(raw), err)
+	}
+	if err := tt.Click("导出…"); err != nil {
+		t.Fatal(err)
+	}
+	if l.exportSummary || !tt.HasText("导出 JSON") {
+		t.Fatal("new export must distinguish full records from the previous summary", tt.Texts())
+	}
+}

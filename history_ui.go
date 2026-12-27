@@ -122,6 +122,7 @@ func (a *workspace) historyControls(c *ui.Context) {
 			ui.Spacer(c)
 			if ui.Button(c, a.tr("Export…")).Disabled(!canMove || a.storageLocked() || p.Matched == 0).Tooltip(a.tr("Export filtered history")).Clicked() {
 				l.exportFormat, l.exportScope = 0, int(journal.ExportLatest)
+				l.exportSummary = false
 				l.exportOpen = true
 			}
 		})
@@ -166,7 +167,11 @@ func (a *workspace) exportReceipt(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).Padding(10).Gap(6).Radius(cardRadius).Border(1, t.Border).AlignItems(ui.Center).Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-			ui.Textf(c, a.tr("Export complete · %d"), l.exportCount).FontSize(12).Bold().TextColor(t.Success)
+			label := "Export complete · %d"
+			if l.summaryReceipt {
+				label = "Summary exported · %d observations"
+			}
+			ui.Textf(c, a.tr(label), l.exportCount).FontSize(12).Bold().TextColor(t.Success)
 			ui.Text(c, filepath.Base(l.exportPath)).FontSize(11).SingleLine().TextColor(t.TextMuted).Tooltip(l.exportPath)
 		})
 		if ui.Button(c, a.tr("Show in folder")).Clicked() {
@@ -217,14 +222,23 @@ func (a *workspace) exportDialog(c *ui.Context) {
 				line := strings.Join(filters, " · ")
 				ui.Text(c, line).FontSize(12).SingleLine().TextColor(t.TextMuted).Tooltip(line)
 			})
-			ui.Text(c, a.tr("The local file is not encrypted. Targets and notes may contain private information.")).FontSize(12).TextColor(t.TextMuted)
+			ui.Checkbox(c.Key("export-summary"), &l.exportSummary, a.tr("Counts only, grouped by tool and state"))
+			if l.exportSummary {
+				ui.Text(c, a.tr("No targets, routes, timestamps, IDs, notes or search terms in the report. The file is unencrypted.")).FontSize(12).TextColor(t.TextMuted)
+			} else {
+				ui.Text(c, a.tr("The local file is not encrypted. Targets and notes may contain private information.")).FontSize(12).TextColor(t.TextMuted)
+			}
 			ui.Row(c).Gap(8).Children(func() {
 				ui.Spacer(c)
 				if ui.Button(c, a.tr("Cancel")).Clicked() {
 					l.exportOpen = false
 				}
 				format := []string{"json", "csv", "md"}[l.exportFormat]
-				if ui.PrimaryButton(c, a.tr("Export "+strings.ToUpper(format))).Disabled(a.storageLocked() || l.dirty || f.Limit == 0).Clicked() {
+				label := a.tr("Export " + strings.ToUpper(format))
+				if l.exportSummary {
+					label = fmt.Sprintf(a.tr("Export %s summary"), strings.ToUpper(format))
+				}
+				if ui.PrimaryButton(c, label).Disabled(a.storageLocked() || l.dirty || f.Limit == 0).Clicked() {
 					a.startExport(format)
 				}
 			})

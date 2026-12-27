@@ -25,6 +25,7 @@ type historyState struct {
 	cursors                               []int64
 	selectedRecord                        int64
 	exportOpen                            bool
+	exportSummary, summaryReceipt         bool
 	exportFormat, exportScope             int
 	exportPath                            string
 }

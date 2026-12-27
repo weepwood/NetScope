@@ -105,15 +105,19 @@ func Encode(w io.Writer, format string, records []Record) error {
 	})
 }
 
-func (s *Store) exportFile(ctx context.Context, format string, encode func(io.Writer) error) (string, error) {
+func (s *Store) exportFile(ctx context.Context, format string, summary bool, encode func(io.Writer) error) (string, error) {
 	if format != "json" && format != "csv" && format != "md" {
 		return "", fmt.Errorf("unsupported format")
 	}
-	return writeLocalFile(ctx, filepath.Join(s.Dir, "exports"), "netscope-", format, encode)
+	prefix := "netscope-"
+	if summary {
+		prefix = "netscope-summary-"
+	}
+	return writeLocalFile(ctx, filepath.Join(s.Dir, "exports"), prefix, format, encode)
 }
 
 func (s *Store) Export(format string, records []Record) (string, error) {
-	return s.exportFile(context.Background(), format, func(w io.Writer) error {
+	return s.exportFile(context.Background(), format, false, func(w io.Writer) error {
 		return Encode(w, format, records)
 	})
 }
@@ -123,7 +127,7 @@ func (s *Store) ExportHistory(ctx context.Context, format string, f ExportSelect
 	if f.Limit < 1 || f.Limit > MaxRecords || f.ThroughID <= 0 || f.ThroughID > f.lastID {
 		return "", errors.New("invalid history export range")
 	}
-	return s.exportFile(ctx, format, func(w io.Writer) error {
+	return s.exportFile(ctx, format, f.SummaryOnly, func(w io.Writer) error {
 		tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 		if err != nil {
 			return err
@@ -131,6 +135,16 @@ func (s *Store) ExportHistory(ctx context.Context, format string, f ExportSelect
 		defer tx.Rollback()
 		if err := f.check(ctx, tx); err != nil {
 			return err
+		}
+		if f.SummaryOnly {
+			report, err := summarizeHistory(ctx, tx, f.Filter)
+			if err != nil {
+				return err
+			}
+			if err := tx.Commit(); err != nil {
+				return err
+			}
+			return report.encode(w, format)
 		}
 		rows, err := selectRecords(ctx, tx, f.Filter, f.Limit)
 		if err != nil {

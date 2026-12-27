@@ -232,7 +232,7 @@ func (l *libraryState) save(records []journal.Record) error {
 	return nil
 }
 
-var kinds = []string{"", "Diagnostics", "TCP", "ICMP", "DNS", "HTTP", "TLS", "Proxy", "SSE", "WebSocket", "Monitor TCP", "Monitor HTTP", "Route Trace", "Download", "Upload", "Stability", "IP Inspector", "TCP Hold", "Network Lab"}
+var kinds = append([]string{""}, journal.ObservationKinds()...)
 var states = []string{"", "OK", "Failed", "Partial", "Canceled", "Unavailable"}
 
 func (l *libraryState) refresh() {
