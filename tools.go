@@ -365,7 +365,7 @@ func (a *workspace) connectivity(c *ui.Context) {
 					ui.Text(c, string(v.Family)).Width(37).FontSize(11)
 					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 						ui.Text(c, v.Address).FontSize(12).SingleLine()
-						ui.Text(c, v.Detail).FontSize(10).TextColor(t.TextMuted)
+						ui.Text(c, a.tr(v.Detail)).FontSize(10).TextColor(t.TextMuted)
 					})
 					ui.Text(c, a.tr(string(v.Status))).Width(79).FontSize(11).Bold().TextColor(statusColor(t, string(v.Status)))
 					val := "—"
@@ -634,7 +634,7 @@ func (a *workspace) dnsView(c *ui.Context) {
 					ui.Text(c, a.dnssecText(*r.DNSSEC)).FontSize(11).TextColor(t.TextMuted)
 				}
 				if r.Detail != "" {
-					ui.Text(c, r.Detail).FontSize(11).TextColor(t.TextMuted)
+					ui.Text(c, a.tr(r.Detail)).FontSize(11).TextColor(t.TextMuted)
 				}
 			})
 		}

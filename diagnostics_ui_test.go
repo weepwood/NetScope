@@ -22,6 +22,11 @@ func TestGuideLinksDoNotRunTasks(t *testing.T) {
 	a.analysis.tab = 2
 	tt := ui.NewTester(a.view, 1050, 720)
 	captureAdvanced(t, tt, "p14-home-en")
+	a.prefs.Language = 1
+	tt.Frame()
+	captureAdvanced(t, tt, "p14-home-zh")
+	a.prefs.Language = 0
+	tt.Frame()
 	for _, tc := range []struct {
 		label string
 		page  int

@@ -27,6 +27,9 @@ func TestRetrySessionSaveWithoutRunningAgain(t *testing.T) {
 	a.library.db = nil
 	a.library.attachStore(a.library.store)
 	tt := ui.NewTester(a.view, 800, 560)
+	if !tt.HasText("Local storage needs attention") || tt.HasText("Ready") {
+		t.Fatal(tt.Texts())
+	}
 	if !tt.HasText("Retry save") {
 		t.Fatal(tt.Texts())
 	}

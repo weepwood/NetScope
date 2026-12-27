@@ -154,6 +154,8 @@ func (a *workspace) activity() activityView {
 		return activityView{label: a.tr(pages[a.lastTask.page].label) + " · " + a.tr(a.lastTask.label), page: a.lastTask.page}
 	case a.library.scheduler.EnabledCount() > 0:
 		return activityView{label: "Monitoring enabled", page: 10}
+	case a.library.problem != "":
+		return activityView{label: "Local storage needs attention", page: -1}
 	default:
 		return activityView{label: "Ready", page: -1}
 	}

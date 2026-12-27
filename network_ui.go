@@ -346,7 +346,7 @@ func (a *workspace) routeView(c *ui.Context) {
 		if s.route != nil {
 			r := s.route
 			reader.mark(ui.Textf(c, a.tr("%s · %s · %s · %s"), r.Target, r.Address, a.tr(r.Family), a.tr(r.State))).FontSize(14).Bold()
-			ui.Text(c, r.Detail).FontSize(12).TextColor(t.TextMuted)
+			ui.Text(c, a.tr(r.Detail)).FontSize(12).TextColor(t.TextMuted)
 		}
 		if len(s.rounds) == 0 {
 			ui.Text(c, a.tr("No route observations yet.")).TextColor(t.TextMuted)
@@ -513,7 +513,7 @@ func (a *workspace) transferView(c *ui.Context) {
 					ui.Text(c, speed).FontSize(16).Bold()
 					ui.Text(c, ms(r.Total)+" total").FontSize(12).TextColor(t.TextMuted)
 				})
-				ui.Text(c, r.Detail).FontSize(12).TextColor(t.TextMuted)
+				ui.Text(c, a.tr(r.Detail)).FontSize(12).TextColor(t.TextMuted)
 				if r.Peer != "" {
 					ui.Text(c, a.tr("Transport peer: ")+r.Peer).FontSize(11).TextColor(t.TextMuted)
 				}
@@ -742,8 +742,8 @@ func (a *workspace) ipView(c *ui.Context) {
 			v := s.ip
 			reader.mark(ui.Text(c, a.tr(v.State)+" · "+v.Provider)).FontSize(12).Bold()
 			ui.Text(c, "IP: "+v.IP).FontSize(16).Bold()
-			ui.Text(c, "ASN: "+v.ASN+" · Organization: "+v.Organization).FontSize(12)
-			ui.Text(c, v.Detail).FontSize(11).TextColor(t.TextMuted)
+			ui.Textf(c, a.tr("ASN %s · Organization %s"), v.ASN, v.Organization).FontSize(12)
+			ui.Text(c, a.tr(v.Detail)).FontSize(11).TextColor(t.TextMuted)
 		}
 		for i, v := range s.local {
 			reader.mark(ui.Row(c.Key(fmt.Sprintf("local-%d", i)))).Gap(8).AlignItems(ui.Center).Children(func() {

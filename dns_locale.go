@@ -17,5 +17,5 @@ func init() {
 }
 
 func init() {
-	zh["Paced route: 10 rounds × 10 hops, 1 s between rounds, 120 s overall. System traceroute, not native MTR."] = "节奏路由：10 轮 × 10 跳，轮间隔 1 秒，总时限 120 秒。使用系统 traceroute，并非原生 MTR。"
+	zh["Paced route: 10 rounds × 10 hops, 1 s between rounds, bounded system traceroute; not native MTR."] = "使用系统 traceroute 分 10 轮观测，每轮最多 10 跳，间隔 1 秒。未使用原生 MTR。"
 }

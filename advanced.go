@@ -321,7 +321,7 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 				}
 				row.Children(func() {
 					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-						ui.Textf(c, a.tr("%s · request %d"), r.Route, r.Request).Bold().FontSize(12).SingleLine()
+						ui.Textf(c, a.tr("%s · request %d"), a.tr(r.Route), r.Request).Bold().FontSize(12).SingleLine()
 						ui.Textf(c, a.tr("%s · %s"), a.tr(r.State), r.HTTPVersion).FontSize(11).TextColor(t.TextMuted)
 					})
 					if r.Status > 0 {
@@ -349,7 +349,7 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 func (a *workspace) protocolReport(c *ui.Context, r protocol.Report) {
 	t := c.Theme()
 	ui.Row(c).Gap(8).Children(func() {
-		ui.Textf(c, a.tr("%s · %s"), r.Target, r.Route).Grow(1).MinWidth(0).FontSize(12).TextColor(t.TextMuted)
+		ui.Textf(c, a.tr("%s · %s"), r.Target, a.tr(r.Route)).Grow(1).MinWidth(0).FontSize(12).TextColor(t.TextMuted)
 		if ui.Button(c, a.tr("Related evidence")).Clicked() {
 			a.openAnalysis(string(r.Mode), r.Target)
 		}
@@ -442,7 +442,7 @@ func (a *workspace) protocolReport(c *ui.Context, r protocol.Report) {
 	}
 	ui.Column(c).Padding(12).Gap(6).Radius(9).Border(1, t.Border).Children(func() {
 		ui.Text(c, a.tr("Connection evidence")).Bold()
-		ui.Text(c, "DNS: "+r.DNSPosition).FontSize(12)
+		ui.Text(c, "DNS · "+a.tr(r.DNSPosition)).FontSize(12)
 		remote := r.Remote
 		if remote == "" {
 			remote = "—"
@@ -522,7 +522,7 @@ func (a *workspace) waterfall(c *ui.Context, r protocol.Report) {
 					ui.Text(c, ms(sp.End-sp.Start)).Width(80).FontSize(11).FontFeatures("tnum")
 				})
 				if sp.Detail != "" {
-					ui.Text(c, a.tr(sp.State)+" · "+sp.Detail).FontSize(10).TextColor(muted)
+					ui.Text(c, a.tr(sp.State)+" · "+a.tr(sp.Detail)).FontSize(10).TextColor(muted)
 				} else if sp.State != "OK" {
 					ui.Text(c, a.tr(sp.State)).FontSize(10).TextColor(muted)
 				}

@@ -143,7 +143,7 @@ func (a *workspace) protocolPair(c *ui.Context, key, title string, x, y protocol
 		ui.Text(c, x.Target+" · "+fmt.Sprintf(a.tr("Request %d"), x.Request)).FontSize(11).TextColor(t.TextMuted)
 		for i, r := range []protocol.Report{x, y} {
 			ui.Row(c).Gap(6).Wrap().Children(func() {
-				ui.Text(c, []string{"A", "B"}[i]+" · "+r.Route).FontSize(12).Bold().Grow(1).MinWidth(100)
+				ui.Text(c, []string{"A", "B"}[i]+" · "+a.tr(r.Route)).FontSize(12).Bold().Grow(1).MinWidth(100)
 				a.statusText(c, r.State)
 				ui.Text(c, fmt.Sprintf("HTTP %s · %s", httpStatusText(r.Status), r.HTTPVersion)).FontSize(11)
 				if !r.Started.IsZero() {
@@ -189,8 +189,8 @@ func (a *workspace) protocolPair(c *ui.Context, key, title string, x, y protocol
 		row("First event", durationEvidence(firstEvent(x), len(x.Events) > 0), durationEvidence(firstEvent(y), len(y.Events) > 0), true)
 		row("First body read", durationEvidence(x.Reads.First, x.Reads.Count > 0), durationEvidence(y.Reads.First, y.Reads.Count > 0), true)
 		row("Maximum read gap", durationEvidence(x.Reads.MaxGap, x.Reads.Count > 1), durationEvidence(y.Reads.MaxGap, y.Reads.Count > 1), true)
-		ui.Text(c, a.tr("A DNS: ")+x.DNSPosition).FontSize(11).TextColor(t.TextMuted)
-		ui.Text(c, a.tr("B DNS: ")+y.DNSPosition).FontSize(11).TextColor(t.TextMuted)
+		ui.Text(c, a.tr("A DNS: ")+a.tr(x.DNSPosition)).FontSize(11).TextColor(t.TextMuted)
+		ui.Text(c, a.tr("B DNS: ")+a.tr(y.DNSPosition)).FontSize(11).TextColor(t.TextMuted)
 		ui.Text(c, a.tr("Peer A / B: ")+x.Remote+" / "+y.Remote).FontSize(11).TextColor(t.TextMuted)
 		if routes {
 			ui.Text(c, a.tr("Route tests are sequential. Proxy DNS and tunnel internals are not directly measured; stage durations are not additive.")).FontSize(11).TextColor(t.TextMuted)
