@@ -159,7 +159,7 @@ func (a *workspace) diagnosticStageDetail(s diagnostic.Step, code int) string {
 func (a *workspace) reportHeader(c *ui.Context, r diagnostic.Report) {
 	t := c.Theme()
 	if a.reportNote != "" {
-		ui.Text(c, a.tr(a.reportNote)).FontSize(12).Bold().TextColor(t.Warning)
+		a.readers[0].mark(ui.Text(c, a.tr(a.reportNote))).FontSize(12).Bold().TextColor(t.Warning)
 	}
 	a.readers[0].mark(ui.Row(c)).Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Column(c).Gap(4).Grow(1).MinWidth(0).Children(func() {
@@ -176,9 +176,12 @@ func (a *workspace) reportHeader(c *ui.Context, r diagnostic.Report) {
 		if ui.Button(c, a.tr("Close report")).Tooltip(a.tr("Hide this report without deleting any history.")).Clicked() {
 			a.report = nil
 			a.reportNote = ""
-			a.readers[0].scroll.Y = 0
+			a.readers[0] = resultViewport{}
 		}
 	})
+	if a.report == nil {
+		return
+	}
 	line, state := a.diagnosticSummary(r)
 	ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 		ui.Box(c).Size(7, 7).Radius(4).Background(statusColor(t, state))

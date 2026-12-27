@@ -56,8 +56,8 @@ func (a *workspace) holdView(c *ui.Context) {
 		a.readers[3].mark(panel)
 	}
 	panel.Children(func() {
-		ui.Text(c, a.tr("TCP connection observation")).FontSize(16).Bold()
 		if r == nil {
+			ui.Text(c, a.tr("TCP connection observation")).FontSize(16).Bold()
 			ui.Text(c, a.tr("No connection observation yet")).FontSize(12).TextColor(t.TextMuted)
 			return
 		}

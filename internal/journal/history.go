@@ -55,6 +55,10 @@ func (f Filter) where() (string, []any) {
 		q += " AND at_ms>=?"
 		args = append(args, f.Since.UnixMilli())
 	}
+	if !f.Until.IsZero() {
+		q += " AND at_ms<?"
+		args = append(args, f.Until.UnixMilli())
+	}
 	if f.AnomaliesOnly {
 		q += " AND anomaly<>''"
 	}

@@ -49,12 +49,36 @@ type networkState struct {
 	speedWindow                         chartWindow
 	ipEndpoint                          string
 	ip                                  *network.IPReport
-	local                               []network.Address
-	localLoaded                         bool
-	message                             [3]string
-	labLoss, labDelay, labJitter        int
-	labReport                           *networklab.QUICLabReport
-	labRunning                          bool
+	localAddressView
+	ipEdited                               bool
+	message                                [3]string
+	labLoss, labDelay, labJitter           int
+	labReport                              *networklab.QUICLabReport
+	labRunning                             bool
+	labMessage                             string
+	routeEdited, transferEdited, labEdited bool
+	lastLab, revealLab                     bool
+}
+
+func (s *networkState) running(page int) bool {
+	return s.busy && s.page == page && !s.labRunning
+}
+
+func (s *networkState) routeInputsChanged() {
+	s.routeEdited = s.route != nil || len(s.rounds) > 0
+	s.message[0] = ""
+}
+
+func (s *networkState) clearTransfers() {
+	s.transfers, s.points, s.labels = nil, nil, nil
+	s.speedRoute, s.speedIndex = 0, 0
+	s.speedWindow.reset()
+	s.transferEdited, s.message[1] = false, ""
+}
+
+func (s *networkState) clearLab() {
+	s.labReport, s.labEdited, s.labMessage = nil, false, ""
+	s.lastLab, s.revealLab = false, false
 }
 
 func (s *networkState) revokeTransfer() {
@@ -71,7 +95,14 @@ func (s *networkState) begin(page int) (context.Context, context.CancelFunc, cha
 	s.canceling = false
 	s.page = page
 	s.cancel = cancel
-	s.message[page-11] = ""
+	if page == 12 {
+		s.lastLab = s.labRunning
+	}
+	if s.labRunning {
+		s.labMessage, s.labEdited = "", false
+	} else {
+		s.message[page-11] = ""
+	}
 	s.events = make(chan networkEvent, 160)
 	return ctx, cancel, s.events
 }
@@ -106,6 +137,7 @@ func (s *networkState) start(page int) {
 		}
 		s.route = nil
 		s.rounds = nil
+		s.routeEdited = false
 		s.routeDetail = 0
 		ctx, cancel, ch := s.begin(page)
 		native := s.nativeRoute
@@ -133,12 +165,8 @@ func (s *networkState) start(page int) {
 			return
 		}
 		s.revokeTransfer()
-		s.transfers = nil
+		s.clearTransfers()
 		s.points = map[string][]network.Point{}
-		s.labels = nil
-		s.speedRoute = 0
-		s.speedIndex = 0
-		s.speedWindow.reset()
 		ctx, cancel, ch := s.begin(page)
 		go func() {
 			defer cancel()
@@ -151,7 +179,7 @@ func (s *networkState) start(page int) {
 			return
 		}
 		target := s.ipEndpoint
-		s.ip = nil
+		s.ip, s.ipEdited = nil, false
 		ctx, cancel, ch := s.begin(page)
 		go func() {
 			defer cancel()
@@ -235,19 +263,23 @@ func (a *workspace) collectNetwork() {
 			if e.done {
 				outcome := taskResult(e.err, s.finalState())
 				a.receipt(s.page, outcome)
+				message := &s.message[s.page-11]
+				if s.labRunning {
+					message = &s.labMessage
+				}
 				s.labRunning = false
 				s.busy = false
 				s.canceling = false
 				s.cancel = nil
 				s.events = nil
 				if outcome == "Task canceled" {
-					s.message[s.page-11] = outcome
+					*message = outcome
 				} else if e.err != nil {
-					s.message[s.page-11] = e.err.Error()
+					*message = e.err.Error()
 				} else if outcome != "Task finished" {
-					s.message[s.page-11] = outcome
+					*message = outcome
 				} else {
-					s.message[s.page-11] = "Observation finished"
+					*message = "Observation finished"
 				}
 				return
 			}
@@ -281,7 +313,7 @@ func (l *libraryState) recordTransfer(r network.TransferReport) {
 }
 func (a *workspace) networkActions(c *ui.Context, page int, label string) {
 	s := &a.network
-	if s.busy && s.page == page {
+	if s.running(page) {
 		if ui.Button(c, a.tr("Cancel observation")).Disabled(s.canceling).Clicked() {
 			s.stop()
 		}
@@ -292,7 +324,7 @@ func (a *workspace) networkActions(c *ui.Context, page int, label string) {
 func (a *workspace) networkNotice(c *ui.Context, page int) {
 	s := &a.network
 	t := c.Theme()
-	if s.busy && s.page == page {
+	if s.running(page) {
 		status := "Observing network…"
 		if s.canceling {
 			status = "Canceling…"
@@ -308,6 +340,8 @@ func (a *workspace) routeView(c *ui.Context) {
 	t := c.Theme()
 	locked := a.anyBusy()
 	reader := &a.readers[11]
+	host, native := s.routeHost, s.nativeRoute
+	family, hops, rounds := s.routeFamily, s.routeHops, s.routeRounds
 	ui.Scroll(c.Key("route-scroll")).TrackScroll(&reader.scroll).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
 		ui.Column(c).Padding(14).Gap(10).Radius(9).Border(1, t.Border).Background(t.Surface).Children(func() {
 			ui.Text(c, a.tr("ROUTE TARGET")).FontSize(11).Bold().TextColor(t.TextMuted)
@@ -343,18 +377,33 @@ func (a *workspace) routeView(c *ui.Context) {
 			} else {
 				ui.Textf(c, a.tr("At most %d hop probes · bounded system traceroute · numeric addresses · no privilege escalation"), []int{10, 15, 20}[s.routeHops]*[]int{1, 3, 5}[s.routeRounds]).FontSize(11).TextColor(t.TextMuted)
 			}
+			if host != s.routeHost || native != s.nativeRoute || family != s.routeFamily || hops != s.routeHops || rounds != s.routeRounds {
+				s.routeInputsChanged()
+			}
 			a.networkNotice(c, 11)
 		})
-		if s.route != nil {
-			r := s.route
-			reader.mark(ui.Textf(c, a.tr("%s · %s · %s · %s"), r.Target, r.Address, a.tr(r.Family), a.tr(r.State))).FontSize(14).Bold()
-			ui.Text(c, a.tr(r.Detail)).FontSize(12).TextColor(t.TextMuted)
-		}
-		if len(s.rounds) == 0 {
-			ui.Text(c, a.tr("No route observations yet.")).TextColor(t.TextMuted)
+		if s.route == nil && len(s.rounds) == 0 {
+			if !s.running(11) && s.message[0] == "" {
+				ui.Text(c, a.tr("No route observations yet.")).TextColor(t.TextMuted)
+			}
 			return
 		}
-		reader.mark(ui.Textf(c, a.tr("Route observations · %d round(s)"), len(s.rounds))).FontSize(16).Bold()
+		title := fmt.Sprintf(a.tr("Route observations · %d round(s)"), len(s.rounds))
+		if a.resultHeading(c, 11, title, s.routeEdited, s.running(11), nil) {
+			s.route, s.rounds, s.routeDetail = nil, nil, 0
+			s.routeEdited, s.message[0] = false, ""
+			return
+		}
+		if s.route != nil {
+			r := s.route
+			ui.Text(c, observationLine(r.Target, r.Address, a.tr(r.Family), a.tr(r.State))).FontSize(14).Bold()
+			if r.Detail != "" {
+				ui.Text(c, a.tr(r.Detail)).FontSize(12).TextColor(t.TextMuted)
+			}
+		}
+		if len(s.rounds) == 0 {
+			return
+		}
 		ui.Text(c, a.tr("Per-TTL response counts, not forwarding loss. Alternate addresses may represent different paths; no topology inference.")).FontSize(11).TextColor(t.TextMuted)
 		hops := network.Aggregate(s.rounds)
 		top := 1.0
@@ -439,16 +488,27 @@ func (a *workspace) transferView(c *ui.Context) {
 	t := c.Theme()
 	locked := a.anyBusy()
 	reader := &a.readers[12]
+	before := s.config()
 	ui.Scroll(c.Key("transfer-scroll")).TrackScroll(&reader.scroll).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
 		ui.Column(c).Padding(14).Gap(10).Background(t.Surface).Border(1, t.Border).Radius(cardRadius).Children(func() {
-			ui.Segmented(c.Key("transfer-mode"), &s.mode, a.tr("Download"), a.tr("Upload"), a.tr("Stability")).Disabled(locked)
+			ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+				ui.Segmented(c.Key("transfer-mode"), &s.mode, a.tr("Download"), a.tr("Upload"), a.tr("Stability")).Disabled(locked)
+				ui.Spacer(c)
+				if ui.Button(c, a.tr("Go to local lab")).Clicked() {
+					s.revealLab = true
+				}
+			})
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, a.tr("Authorized endpoint")).Width(108).FontSize(11).TextColor(t.TextMuted)
+				ui.Text(c, a.tr("TARGET")).Width(112).FontSize(11).TextColor(t.TextMuted)
 				ui.TextInput(c.Key("transfer-target"), &s.target).Label(a.tr("Authorized endpoint")).Placeholder(a.tr("https://your-server/test")).MaxLength(2048).Grow(1).MinWidth(0).Disabled(locked)
 			})
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, a.tr("Optional proxy")).Width(108).FontSize(11).TextColor(t.TextMuted)
-				ui.TextInput(c.Key("transfer-proxy"), &s.proxy).Label(a.tr("Optional proxy")).Placeholder(a.tr("http:// or socks5:// host:port (no credentials)")).MaxLength(256).Grow(1).MinWidth(0).Disabled(locked)
+				label, title := a.tr("Optional proxy"), a.tr("PROXY (optional)")
+				if s.compare {
+					label, title = a.tr("Required proxy"), a.tr("PROXY (required)")
+				}
+				ui.Text(c, title).Width(112).FontSize(11).TextColor(t.TextMuted)
+				ui.TextInput(c.Key("transfer-proxy"), &s.proxy).Label(label).Placeholder(a.tr("http:// or socks5:// host:port (no credentials)")).MaxLength(256).Grow(1).MinWidth(0).Disabled(locked)
 			})
 			ui.Row(c).Gap(10).Wrap().Children(func() {
 				ui.Segmented(c.Key("transfer-family"), &s.family, a.tr("Auto"), a.tr("IPv4"), a.tr("IPv6"), a.tr("Compare")).Disabled(locked)
@@ -465,6 +525,10 @@ func (a *workspace) transferView(c *ui.Context) {
 				})
 			})
 			cfg := s.config()
+			if before != cfg {
+				s.transferEdited = len(s.labels)+len(s.transfers) > 0
+				s.message[1] = ""
+			}
 			if s.authorized && s.authorizedConfig != cfg {
 				s.revokeTransfer()
 			}
@@ -498,6 +562,9 @@ func (a *workspace) transferView(c *ui.Context) {
 			a.networkNotice(c, 12)
 		})
 
+		if len(s.labels)+len(s.transfers) > 0 && a.resultHeading(c, 12, a.tr("Transfer results"), s.transferEdited, s.running(12), nil) {
+			s.clearTransfers()
+		}
 		if len(s.labels) > 0 {
 			a.speedChart(c)
 		}
@@ -505,7 +572,11 @@ func (a *workspace) transferView(c *ui.Context) {
 			reader.mark(ui.Column(c.Key(fmt.Sprintf("transfer-%d", i)))).Padding(12).Gap(6).Border(1, t.Border).Radius(cardRadius).Background(t.Surface).Children(func() {
 				ui.Textf(c, a.tr("%s · %s · %s"), a.tr(r.Mode), a.tr(r.Route), a.tr(r.Family)).FontSize(14).Bold()
 				ui.Text(c, r.Target).FontSize(11).TextColor(t.TextMuted)
-				ui.Textf(c, a.tr("%s · HTTP %d · %s"), a.tr(r.State), r.Status, r.HTTPVersion).FontSize(12)
+				status := ""
+				if r.Status > 0 {
+					status = fmt.Sprintf("HTTP %d", r.Status)
+				}
+				ui.Text(c, observationLine(a.tr(r.State), status, r.HTTPVersion)).FontSize(12)
 				speed := "—"
 				if r.Elapsed > 0 && r.Bytes > 0 {
 					speed = fmt.Sprintf("%.2f Mbps", float64(r.Bytes)*8/1e6/r.Elapsed.Seconds())
@@ -513,7 +584,7 @@ func (a *workspace) transferView(c *ui.Context) {
 				ui.Row(c).Gap(12).Wrap().Children(func() {
 					ui.Textf(c, a.tr("%d B"), r.Bytes).FontSize(16).Bold()
 					ui.Text(c, speed).FontSize(16).Bold()
-					ui.Text(c, ms(r.Total)+" total").FontSize(12).TextColor(t.TextMuted)
+					ui.Textf(c, a.tr("Total %s"), ms(r.Total)).FontSize(12).TextColor(t.TextMuted)
 				})
 				ui.Text(c, a.tr(r.Detail)).FontSize(12).TextColor(t.TextMuted)
 				if r.Peer != "" {
@@ -531,76 +602,123 @@ func (a *workspace) transferView(c *ui.Context) {
 				}
 			})
 		}
-		if len(s.transfers) == 0 && !s.busy {
+		if len(s.transfers)+len(s.labels) == 0 && !s.running(12) && s.message[1] == "" {
 			ui.Text(c, a.tr("No transfer observations yet.")).TextColor(t.TextMuted)
 		}
-		ui.Column(c).Padding(14).Gap(9).Radius(cardRadius).Border(1, t.Border).Background(t.Surface).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, a.tr("Local QUIC fault lab")).FontSize(16).Bold()
-				ui.Spacer(c)
-				ui.Text(c, a.tr("LOOPBACK ONLY")).FontSize(10).Bold().TextColor(t.Success)
-			})
-			ui.Text(c, a.tr("Starts a temporary HTTP/3 server and sends one request through a local UDP relay. No public endpoint, system route, firewall or proxy settings are touched.")).FontSize(11).TextColor(t.TextMuted)
-			ui.Row(c).Gap(8).Wrap().Children(func() {
-				ui.Column(c).Grow(1).MinWidth(130).Gap(4).Children(func() {
-					ui.Text(c, a.tr("Packet loss")).FontSize(11).TextColor(t.TextMuted)
-					ui.Segmented(c.Key("lab-loss"), &s.labLoss, "0%", "1%", "3%", "5%").Disabled(locked)
-				})
-				ui.Column(c).Grow(1).MinWidth(130).Gap(4).Children(func() {
-					ui.Text(c, a.tr("Added delay")).FontSize(11).TextColor(t.TextMuted)
-					ui.Segmented(c.Key("lab-delay"), &s.labDelay, "0 ms", "10 ms", "30 ms", "60 ms").Disabled(locked)
-				})
-				ui.Column(c).Grow(1).MinWidth(130).Gap(4).Children(func() {
-					ui.Text(c, a.tr("Jitter")).FontSize(11).TextColor(t.TextMuted)
-					ui.Segmented(c.Key("lab-jitter"), &s.labJitter, "0 ms", "5 ms", "15 ms", "30 ms").Disabled(locked)
-				})
-			})
-			ui.Text(c, a.tr("Fixed seed · maximum 4,096 UDP packets · 8 MiB · 5 s request deadline · 20% loss ceiling. Packet reordering, TCP stream corruption and operating-system packet shaping are not simulated.")).FontSize(10).TextColor(t.TextMuted)
-			ui.Row(c).Gap(8).Children(func() {
-				ui.Spacer(c)
-				if s.busy && s.page == 12 {
-					if ui.Button(c, a.tr("Cancel observation")).Disabled(s.canceling).Clicked() {
-						s.stop()
-					}
-				} else if ui.PrimaryButton(c, a.tr("Run local QUIC test")).Disabled(locked).Clicked() {
-					a.startFaultLab()
-				}
-			})
-			if s.labReport != nil {
-				r := s.labReport
-				reader.mark(ui.Divider(c))
-				ui.Row(c).Gap(8).Children(func() {
-					ui.Text(c, a.tr(r.Protocol.State)).Bold()
-					ui.Spacer(c)
-					ui.Text(c, r.Protocol.HTTPVersion).FontSize(12).Bold()
-				})
-				ui.Row(c).Gap(8).Children(func() {
-					metric := func(label, value string) {
-						ui.Column(c).Grow(1).MinWidth(0).Padding(8).Gap(3).Background(t.Surface).Border(1, t.Border).Radius(7).Children(func() {
-							ui.Text(c, a.tr(label)).FontSize(10).TextColor(t.TextMuted)
-							ui.Text(c, value).FontSize(14).Bold().FontFeatures("tnum")
-						})
-					}
-					q := r.Protocol.QUIC
-					if q != nil {
-						metric("Smoothed RTT", ms(q.SmoothedRTT))
-						metric("QUIC packets lost", fmt.Sprint(q.PacketsLost))
-						metric("QUIC packets sent", fmt.Sprint(q.PacketsSent))
-					} else {
-						metric("Smoothed RTT", "—")
-						metric("QUIC packets lost", "—")
-						metric("QUIC packets sent", "—")
-					}
-				})
-				ui.Textf(c, a.tr("Client → server: %d forwarded · %d dropped · %d B"), r.Relay.ClientToServer.Forwarded, r.Relay.ClientToServer.Dropped, r.Relay.ClientToServer.BytesForwarded).FontSize(11)
-				ui.Textf(c, a.tr("Server → client: %d forwarded · %d dropped · %d B"), r.Relay.ServerToClient.Forwarded, r.Relay.ServerToClient.Dropped, r.Relay.ServerToClient.BytesForwarded).FontSize(11)
-				ui.Textf(c, a.tr("Applied: %.0f%% loss · %d ms delay · %d ms jitter · seed %d"), r.Fault.LossPercent, r.Fault.Delay.Milliseconds(), r.Fault.Jitter.Milliseconds(), r.Fault.Seed).FontSize(10).TextColor(t.TextMuted)
-				ui.Text(c, a.tr("Relay counters include injected loss and queue/budget drops; QUIC loss counters are independent protocol observations.")).FontSize(10).TextColor(t.TextMuted)
-			}
-			if s.busy && s.page == 12 && s.labRunning {
-				ui.Text(c, a.tr("Running isolated QUIC fault test…")).FontSize(11).TextColor(t.Accent)
+		a.localLabView(c)
+	})
+}
+
+func (a *workspace) localLabView(c *ui.Context) {
+	s := &a.network
+	t, reader := c.Theme(), &a.readers[12]
+	locked := a.anyBusy()
+	loss, delay, jitter := s.labLoss, s.labDelay, s.labJitter
+	lab := ui.Column(c.Key("local-lab")).Padding(14).Gap(9).Radius(cardRadius).Border(1, t.Border).Background(t.Surface)
+	if s.revealLab {
+		lab.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollStart})
+		s.revealLab = false
+	}
+	lab.Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, a.tr("Local QUIC fault lab")).FontSize(16).Bold()
+			ui.Spacer(c)
+			ui.Text(c, a.tr("LOOPBACK ONLY")).FontSize(10).Bold().TextColor(t.Success)
+			if ui.Button(c, a.tr("Back to transfers")).Clicked() {
+				reader.scroll.Y = 0
 			}
 		})
+		ui.Text(c, a.tr("Starts a temporary HTTP/3 server and sends one request through a local UDP relay. No public endpoint, system route, firewall or proxy settings are touched.")).FontSize(11).TextColor(t.TextMuted)
+		// A four-option time selector needs more than a third of the
+		// available width at 800 px. Stack the controls before they overlap.
+		width, _ := c.Size()
+		compact := width < 1080
+		var group ui.Element
+		if compact {
+			group = ui.Column(c.Key("lab-compact")).Gap(6)
+		} else {
+			group = ui.Row(c.Key("lab-options")).Gap(8)
+		}
+		group.Children(func() {
+			choice := func(key, label string, selected *int, options ...string) {
+				var box ui.Element
+				if compact {
+					box = ui.Row(c.Key(key + "-field")).AlignItems(ui.Center).Gap(8)
+				} else {
+					box = ui.Column(c.Key(key + "-field")).Grow(1).Gap(4)
+				}
+				box.Children(func() {
+					title := ui.Text(c, label).FontSize(11).TextColor(t.TextMuted)
+					if compact {
+						title.Width(112)
+					}
+					ui.Segmented(c.Key(key), selected, options...).Label(label).Disabled(locked)
+				})
+			}
+			choice("lab-loss", a.tr("Packet loss"), &s.labLoss, "0%", "1%", "3%", "5%")
+			choice("lab-delay", a.tr("Added delay"), &s.labDelay, "0 ms", "10 ms", "30 ms", "60 ms")
+			choice("lab-jitter", a.tr("Jitter"), &s.labJitter, "0 ms", "5 ms", "15 ms", "30 ms")
+		})
+		ui.Text(c, a.tr("Fixed seed · maximum 4,096 UDP packets · 8 MiB · 5 s request deadline · 20% loss ceiling. Packet reordering, TCP stream corruption and operating-system packet shaping are not simulated.")).FontSize(10).TextColor(t.TextMuted)
+		if loss != s.labLoss || delay != s.labDelay || jitter != s.labJitter {
+			s.labEdited, s.labMessage = s.labReport != nil, ""
+		}
+		ui.Row(c).Gap(8).Children(func() {
+			ui.Spacer(c)
+			if s.labRunning {
+				if ui.Button(c, a.tr("Cancel observation")).Disabled(s.canceling).Clicked() {
+					s.stop()
+				}
+			} else if ui.PrimaryButton(c, a.tr("Run local QUIC test")).Disabled(locked).Clicked() {
+				a.startFaultLab()
+			}
+		})
+		if s.labRunning {
+			status := a.tr("Running isolated QUIC fault test…")
+			if s.canceling {
+				status = a.tr("Canceling…")
+			}
+			ui.Text(c, status).FontSize(11).TextColor(t.Accent)
+		} else if s.labMessage != "" {
+			ui.Text(c, a.tr(s.labMessage)).FontSize(12).TextColor(t.TextMuted)
+		}
+		if s.labReport != nil {
+			r := s.labReport
+			reader.mark(ui.Divider(c))
+			if s.labEdited {
+				ui.Text(c, a.tr(earlierReport)).FontSize(12).Bold().TextColor(t.Warning)
+			}
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, a.tr(r.Protocol.State)).Bold()
+				ui.Spacer(c)
+				ui.Text(c, r.Protocol.HTTPVersion).FontSize(12).Bold()
+				if !s.labRunning && ui.Button(c, a.tr("Close local report")).Clicked() {
+					s.clearLab()
+				}
+			})
+			ui.Row(c).Gap(8).Children(func() {
+				metric := func(label, value string) {
+					ui.Column(c).Grow(1).MinWidth(0).Padding(8).Gap(3).Background(t.Surface).Border(1, t.Border).Radius(7).Children(func() {
+						ui.Text(c, a.tr(label)).FontSize(10).TextColor(t.TextMuted)
+						ui.Text(c, value).FontSize(14).Bold().FontFeatures("tnum")
+					})
+				}
+				q := r.Protocol.QUIC
+				if q != nil {
+					metric("Smoothed RTT", ms(q.SmoothedRTT))
+					metric("QUIC packets lost", fmt.Sprint(q.PacketsLost))
+					metric("QUIC packets sent", fmt.Sprint(q.PacketsSent))
+				} else {
+					metric("Smoothed RTT", "—")
+					metric("QUIC packets lost", "—")
+					metric("QUIC packets sent", "—")
+				}
+			})
+			ui.Textf(c, a.tr("Client → server: %d forwarded · %d dropped · %d B"), r.Relay.ClientToServer.Forwarded, r.Relay.ClientToServer.Dropped, r.Relay.ClientToServer.BytesForwarded).FontSize(11)
+			ui.Textf(c, a.tr("Server → client: %d forwarded · %d dropped · %d B"), r.Relay.ServerToClient.Forwarded, r.Relay.ServerToClient.Dropped, r.Relay.ServerToClient.BytesForwarded).FontSize(11)
+			ui.Textf(c, a.tr("Applied: %.0f%% loss · %d ms delay · %d ms jitter · seed %d"), r.Fault.LossPercent, r.Fault.Delay.Milliseconds(), r.Fault.Jitter.Milliseconds(), r.Fault.Seed).FontSize(10).TextColor(t.TextMuted)
+			ui.Text(c, a.tr("Relay counters include injected loss and queue/budget drops; QUIC loss counters are independent protocol observations.")).FontSize(10).TextColor(t.TextMuted)
+		}
 	})
 }
 func (a *workspace) speedChart(c *ui.Context) {
@@ -710,52 +828,5 @@ func (a *workspace) speedChart(c *ui.Context) {
 			ui.Textf(c, a.tr("%.3f s · %.2f Mbps · %d cumulative bytes"), p.At.Seconds(), p.Mbps, p.Bytes).FontSize(12).Bold().FontFeatures("tnum")
 		}
 		ui.Text(c, a.tr("Upload rate measures bytes supplied to the HTTP transport, not TCP acknowledgment. Samples include read buffering and are not link speed.")).FontSize(11).TextColor(t.TextMuted)
-	})
-}
-func (a *workspace) ipView(c *ui.Context) {
-	s := &a.network
-	t := c.Theme()
-	reader := &a.readers[13]
-	ui.Scroll(c.Key("ip-scroll")).TrackScroll(&reader.scroll).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
-		ui.Row(c).Children(func() {
-			ui.Text(c, a.tr("Local interfaces")).FontSize(16).Bold()
-			ui.Spacer(c)
-			if ui.Button(c, a.tr("Refresh local addresses")).Clicked() {
-				var e error
-				s.local, e = network.LocalAddresses()
-				s.localLoaded = true
-				if e != nil {
-					s.message[2] = "Local interface enumeration failed"
-				}
-			}
-		})
-		if !s.localLoaded {
-			ui.Text(c, a.tr("Inspect active local interfaces without network requests.")).FontSize(12).TextColor(t.TextMuted)
-		}
-
-		ui.Column(c).Padding(14).Gap(8).Border(1, t.Border).Background(t.Surface).Radius(9).Children(func() {
-			ui.Text(c, a.tr("External IP / ASN provider")).FontSize(16).Bold()
-			ui.TextInput(c.Key("ip-endpoint"), &s.ipEndpoint).Label(a.tr("IP information endpoint")).Placeholder(a.tr("https://your-ip-info-provider/path")).MaxLength(2048).Disabled(a.anyBusy())
-			ui.Text(c, a.tr("Explicit request only. Prefer HTTPS. The provider sees your connection; response may be a plain IP or JSON with ip, asn and org.")).FontSize(11).TextColor(t.TextMuted)
-			a.networkActions(c, 13, "Query provider")
-			a.networkNotice(c, 13)
-		})
-		if s.ip != nil {
-			v := s.ip
-			reader.mark(ui.Text(c, a.tr(v.State)+" · "+v.Provider)).FontSize(12).Bold()
-			ui.Text(c, "IP: "+v.IP).FontSize(16).Bold()
-			ui.Textf(c, a.tr("ASN %s · Organization %s"), v.ASN, v.Organization).FontSize(12)
-			ui.Text(c, a.tr(v.Detail)).FontSize(11).TextColor(t.TextMuted)
-		}
-		for i, v := range s.local {
-			reader.mark(ui.Row(c.Key(fmt.Sprintf("local-%d", i)))).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, v.Interface).Width(85).Bold().FontSize(12)
-				ui.Text(c, v.IP).Grow(1).MinWidth(0).FontSize(12).SingleLine().Tooltip(v.IP)
-				ui.Text(c, v.Family).FontSize(11).TextColor(t.TextMuted)
-				if ui.Button(c, a.tr("Copy")).Tooltip(a.tr("Copy address")).Clicked() {
-					a.copyText(c, v.IP)
-				}
-			})
-		}
 	})
 }

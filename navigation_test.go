@@ -146,3 +146,25 @@ func TestCompactSidebarReachability(t *testing.T) {
 		}
 	}
 }
+
+func TestSidebarEndpointsAtEveryDensity(t *testing.T) {
+	for _, lang := range []int{0, 1} {
+		a := libraryWorkspace(t)
+		a.prefs.Language = lang
+		tt := ui.NewTester(a.view, 1050, 720)
+		tt.SetLocale(a.languageTag())
+		// Click the last entry first. Walking down the list would scroll
+		// selected items into view and could mask an offscreen footer.
+		for _, height := range []int{720, 710, 709, 690, 610, 609, 560, 800, 900} {
+			tt.SetSize(1050, height)
+			for _, id := range []int{2, 0, 14, 0} {
+				label := a.tr(pages[id].label)
+				if err := tt.Click(label); err != nil || a.page != id {
+					t.Fatalf("height %d, language %d, %q: %v (page %d)", height, lang, label, err, a.page)
+				}
+				waitDB(t, a)
+				tt.Frame()
+			}
+		}
+	}
+}

@@ -21,9 +21,9 @@ var pages = [...]pageSpec{
 	{"Route Trace", "Route Trace", "Inspect observed route hops and repeated replies.", 12, "traceroute tracert 路由"},
 	{"Performance", "Performance", "Bounded download, upload and stream stability tests.", 13, "speed download upload throughput 下载 上传 测速"},
 	{"IP Inspector", "IP Inspector", "Inspect local interfaces and explicit IP information providers.", 14, "interface 网卡 接口"},
-	{"Settings", "Settings", "Appearance, defaults, privacy and recovery.", 10, "f8 backup restore recovery storage sqlite privacy theme language 备份 恢复 存储 隐私 外观 主题 语言"},
-	{"Analysis", "Evidence workspace", "Saved targets, related observations and explicit comparisons.", 15, "presets targets compare a/b 预设 对照 对比 证据"},
-	{"Sessions", "Diagnostic sessions", "Run bounded diagnostics and inspect correlated evidence.", 16, "archive saved timeline 归档 已保存 时间线"},
+	{"Settings", "Settings", "Appearance, defaults, privacy and recovery.", 10, "f8"},
+	{"Analysis", "Evidence workspace", "Saved targets, related observations and explicit comparisons.", 15, "证据"},
+	{"Sessions", "Diagnostic sessions", "Run bounded diagnostics and inspect correlated evidence.", 16, "timeline 时间线"},
 }
 var navigation = []struct {
 	title string

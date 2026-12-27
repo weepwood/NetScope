@@ -142,22 +142,7 @@ func (a *workspace) view(c *ui.Context) {
 			case 5, 6, 7, 8, 9:
 				a.advancedView(c, a.page)
 			case 2:
-				ui.Scroll(c).Grow(1).Padding(24).Gap(16).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(14).Children(func() {
-						ui.Column(c).Size(58, 58).Radius(16).Background(t.Accent).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-							ui.Icon(c, brandIcon).FontSize(34).TextColor(t.AccentText)
-						})
-						ui.Column(c).Gap(3).Children(func() {
-							ui.Text(c, "NetScope").FontSize(22).Bold()
-							ui.Text(c, a.tr("Local-first network diagnostics")).FontSize(12).TextColor(t.TextMuted)
-							ui.Text(c, "v"+appVersion).FontSize(10).TextColor(t.TextMuted)
-						})
-					})
-					ui.Text(c, a.tr("DNS, TCP, TLS and HTTP/1.1 are measured on a direct connection. TLS certificates are verified. No redirect or response body is fetched; any valid HTTP status proves a response, not application health."))
-					ui.Text(c, a.tr("Explicit HTTP/HTTPS/SOCKS5 proxies are supported in protocol inspectors; no system settings changes or telemetry. Local SQLite history and opt-in in-app monitoring are available. A connection diagnostic has a 15-second deadline; repeated probes have per-attempt deadlines. ICMP uses the native ping command on macOS, Linux and Windows. Windows system route tracing uses tracert.exe; native raw-socket tracing is disabled there."))
-					ui.Text(c, a.tr("Use only endpoints you are authorized to test. Avoid URLs containing sensitive path or query values."))
-					ui.Text(c, a.tr("F6 History · F7 Monitor · F8 Settings")).FontSize(12).TextColor(t.TextMuted)
-				})
+				a.aboutView(c)
 			}
 			reader.finish(c)
 			a.statusBar(c)
@@ -200,12 +185,17 @@ func (a *workspace) diagnostics(c *ui.Context) {
 				ui.Spacer(c)
 				ui.Text(c, a.tr("15 s timeout")).FontSize(11).TextColor(t.TextMuted)
 			})
-			if a.message != "" {
+			if a.message != "" && !a.canceling {
 				ui.Text(c, a.tr(a.message)).FontSize(12).TextColor(t.Danger)
 			}
 		})
 		if a.running {
 			ui.Column(c).Padding(28).Gap(10).Radius(10).Border(1, t.Border).Children(func() {
+				if a.canceling {
+					ui.Text(c, a.tr("Canceling…")).FontSize(17).Bold()
+					ui.Text(c, a.tr("Waiting for the current step to stop.")).TextColor(t.TextMuted)
+					return
+				}
 				ui.Text(c, a.tr("Running diagnostic…")).FontSize(17).Bold()
 				ui.Text(c, a.tr("Resolving the target, connecting and reading response headers. You can cancel at any time.")).TextColor(t.TextMuted)
 			})
@@ -219,6 +209,9 @@ func (a *workspace) diagnostics(c *ui.Context) {
 func (a *workspace) reportView(c *ui.Context, r diagnostic.Report) {
 	t := c.Theme()
 	a.reportHeader(c, r)
+	if a.report == nil {
+		return
+	}
 	ui.Row(c).Gap(12).Children(func() {
 		values := []string{r.Address, measuredDuration(r.Total), "—"}
 		if r.Address == "" {
@@ -312,10 +305,12 @@ func main() {
 		return
 	}
 	defer desktop.close()
+	desktop.syncLanguage(app.SetLanguages)
 	app.WhenReady(func() {
 		app.SetMenu(mygo.NewMenu([]*mygo.MenuItem{{Role: mygo.RoleAppMenu}, {Role: mygo.RoleEditMenu}, {Role: mygo.RoleWindowMenu}}))
 		desktop.window = mygo.NewWindow(mygo.WindowOptions{Title: "NetScope", Width: 1050, Height: 720, MinWidth: 800, MinHeight: 560, Content: ui.View(desktop.view)})
 		desktop.start()
+		desktop.window.OnClose(desktop.requestClose)
 		desktop.window.OnClosed(func() { desktop.close(); app.Quit() })
 	})
 	app.OnQuit(desktop.close)

@@ -17,6 +17,9 @@ func (a *workspace) service(now time.Time) bool {
 		a.lastTask = taskReceipt{}
 	}
 	changed := a.collectFileSelection()
+	if !a.closing && a.network.collectAddresses() {
+		changed = true
+	}
 	if a.collectStorage() {
 		changed = true
 	}
@@ -92,7 +95,7 @@ func (a *workspace) serviceDelay(now time.Time) time.Duration {
 	if l.db.Pending() > 0 {
 		return dataPoll
 	}
-	if a.anyBusy() || a.settings.fileResult != nil {
+	if a.anyBusy() || a.settings.fileResult != nil || a.network.pending != nil {
 		return activePoll
 	}
 	if l.store == nil {
@@ -178,6 +181,7 @@ func (a *workspace) shutdown() {
 	}
 	a.closing = true
 	a.settings.fileResult = nil
+	a.network.localAddressView = localAddressView{}
 	a.library.scheduler.PauseAll()
 	if a.storageBusy() {
 		a.storage.cancel()

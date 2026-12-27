@@ -4,6 +4,7 @@ import (
 	"net"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"netscope/internal/diagnostic"
@@ -19,6 +20,70 @@ type commandState struct {
 }
 type reusableTarget struct{ origin, host, port string }
 
+// These are destinations only. Index static labels, never user-entered
+// targets, report data, backup names or the contents of a text field.
+var sectionCommands = []struct {
+	page         int
+	label, words string
+}{
+	{1, "Custom dates…", "date dates calendar 日期 日历 自定义日期"},
+	{2, "Keyboard shortcuts", "f1 keyboard shortcut shortcuts 快捷键 键盘"},
+	{10, "New monitor…", "new add 新建 添加 新增"},
+	{12, "Local QUIC fault lab", "quic lab loopback local 实验 本地实验 回环"},
+	{14, "Backup and recovery", "backup backups restore recovery storage sqlite 备份 恢复 存储"},
+	{14, "Privacy", "privacy 隐私"},
+	{14, "Appearance", "appearance theme language 外观 主题 语言"},
+	{analysisPage, "Saved targets", "preset presets target targets 预设 目标"},
+	{analysisPage, "Related evidence", "related 关联 相关 关联证据"},
+	{analysisPage, "A/B comparison", "comparison compare a/b 对照 比较 对比"},
+	{sessionPage, "Saved sessions", "archive archived saved 归档 已保存"},
+}
+
+func (a *workspace) commandSection(page int, query string) string {
+	if page == sessionPage && a.sessions.busy || page == 1 && (a.library.store == nil || a.library.removal.ids != nil || a.storageBusy()) ||
+		page == 10 && a.library.store == nil {
+		return ""
+	}
+	for _, destination := range sectionCommands {
+		if page != destination.page {
+			continue
+		}
+		for _, word := range strings.Fields(strings.ToLower(query)) {
+			if strings.Contains(" "+destination.words+" ", " "+word+" ") {
+				return destination.label
+			}
+		}
+	}
+	return ""
+}
+
+func (a *workspace) openSection(label string) {
+	switch label {
+	case "Backup and recovery":
+		a.settings.jumpToBackup, a.settings.jumpToPrivacy = true, false
+	case "Privacy":
+		a.openPrivacy()
+	case "Appearance":
+		a.settings.scroll.Y = 0
+	case "Saved targets":
+		a.analysis.tab, a.analysis.scroll.Y = 0, 0
+	case "Related evidence":
+		a.analysis.tab, a.analysis.scroll.Y = 1, 0
+	case "A/B comparison":
+		a.analysis.tab, a.analysis.scroll.Y = 2, 0
+	case "Saved sessions":
+		a.openSavedSessions()
+	case "Local QUIC fault lab":
+		a.network.revealLab = true
+	case "New monitor…":
+		a.library.monitorJump = "add"
+	case "Keyboard shortcuts":
+		a.shortcutsOpen = true
+	case "Custom dates…":
+		a.library.openDates(time.Now())
+	}
+}
+
 // Both presets and quick navigation reuse a direct target. Never carry a
 // previous draft, proxy sign-in, request mode or echo consent to a new host.
 func (a *workspace) setDirectTarget(t reusableTarget, page, deadline int) {
@@ -30,18 +95,32 @@ func (a *workspace) setDirectTarget(t reusableTarget, page, deadline int) {
 		a.diagnosticInputsChanged()
 		a.target = t.origin
 	case 3:
+		if a.tools.host != t.host || a.tools.port != t.port || a.tools.holdEcho {
+			a.tools.probeInputsChanged(false)
+		}
 		a.tools.host, a.tools.port = t.host, t.port
 		a.tools.holdEcho = false
 		a.tools.revokeEcho()
 	case 4:
+		if a.tools.dnsHost != t.host {
+			a.tools.dnsInputsChanged(false)
+		}
 		a.tools.dnsHost = t.host
 	case 5, 6:
 		target := t.origin
 		if page == 6 {
 			target = net.JoinHostPort(t.host, t.port)
 		}
-		*a.advanced.form(page) = advancedForm{initialized: true, target: target, deadline: deadline}
+		form := a.advanced.form(page)
+		next := advancedForm{initialized: true, target: target, deadline: deadline}
+		if *form != next {
+			a.advanced.results[page-5].inputsChanged()
+		}
+		*form = next
 	case 11:
+		if a.network.routeHost != t.host {
+			a.network.routeInputsChanged()
+		}
 		a.network.routeHost = t.host
 	}
 }
@@ -96,6 +175,11 @@ func (a *workspace) commandMatches(q string) []int {
 			p := pages[id]
 			name := strings.ToLower(p.label + " " + p.title + " " + zh[p.label] + " " + zh[p.title])
 			topics := p.topics + " " + strings.ToLower(group.title) + " " + zh[group.title]
+			for _, section := range sectionCommands {
+				if section.page == id {
+					topics += " " + section.words
+				}
+			}
 			match, byName := true, true
 			for _, word := range words {
 				if strings.Contains(name, word) {
@@ -131,8 +215,10 @@ func (a *workspace) chooseCommand(page int) {
 	if a.canReuse(page) {
 		a.setDirectTarget(s.target, page, a.prefs.Deadline)
 	}
-	a.navigate(page)
+	section := a.commandSection(page, s.query)
 	*s = commandState{}
+	a.navigate(page)
+	a.openSection(section)
 }
 func (a *workspace) commandView(c *ui.Context) {
 	s := &a.commands
@@ -188,6 +274,9 @@ func (a *workspace) commandView(c *ui.Context) {
 				for index, id := range ids {
 					p := pages[id]
 					label := a.tr("Open") + " · " + a.tr(p.title)
+					if section := a.commandSection(id, s.query); section != "" {
+						label = a.tr("Open") + " · " + a.tr(section)
+					}
 					if a.canReuse(id) {
 						label = a.tr("Reuse target") + " · " + a.tr(p.title)
 					}

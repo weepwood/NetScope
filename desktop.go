@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	_ "github.com/egoist/mygo/locales/zh-Hans"
 	"github.com/egoist/mygo/ui"
 	"netscope/internal/journal"
 )
@@ -56,13 +57,36 @@ func (p desktopProfile) release() {
 
 type desktop struct {
 	desktopProfile
-	window          *mygo.Window
-	directory       func() (string, error)
-	quit, stopPulse func()
-	retry           <-chan desktopProfile
-	retried         bool
-	done            chan struct{}
-	closed          bool
+	window                   *mygo.Window
+	directory                func() (string, error)
+	quit, stopPulse          func()
+	retry                    <-chan desktopProfile
+	retried                  bool
+	done                     chan struct{}
+	closed                   bool
+	exitReview, exitApproved bool
+	controlLanguage          string
+}
+
+func (a *workspace) languageTag() string {
+	if a.prefs.Language == 1 {
+		return "zh-Hans"
+	}
+	return "en"
+}
+
+// Use the applied preference as the only language for built-in controls
+// and menus. App.SetLocale would persist a second preference outside the
+// workspace, including when changes are meant to last for one session.
+func (d *desktop) syncLanguage(set func(...string)) {
+	if d.state == nil || d.closed {
+		return
+	}
+	tag := d.state.languageTag()
+	if tag != d.controlLanguage {
+		d.controlLanguage = tag
+		set(tag)
+	}
 }
 
 func newDesktop(directory func() (string, error), quit func()) *desktop {
@@ -127,6 +151,13 @@ func (d *desktop) view(c *ui.Context) {
 	default:
 	}
 	if d.state != nil {
+		if d.window != nil {
+			d.syncLanguage(mygo.App.SetLanguages)
+		}
+		if d.exitReview {
+			d.exitView(c)
+			return
+		}
 		d.state.view(c)
 		return
 	}

@@ -10,12 +10,21 @@ import (
 func (a *workspace) sidebar(c *ui.Context) {
 	t := c.Theme()
 	_, h := c.Size()
-	compact := h < 690
+	compact := h < 710
 	short := h < 610
 	itemGap := float32(2)
-	if short {
+	// Reserve the brand, search, group headings/dividers and footer before
+	// sharing the remaining height between rows. At the default 720 DIP,
+	// full-height rows used to push Settings and About below the fold.
+	reserved := float32(342)
+	switch {
+	case short:
 		itemGap = 1
+		reserved = 178 // footer folded into the brand
+	case compact:
+		reserved = 228 // divider groups
 	}
+	rowHeight := max(21, min(30, (h-reserved)/float32(len(pages))))
 	ui.Column(c.Key("sidebar")).Width(196).Shrink(0).Padding(10, 10, 8, 10).Gap(7).Background(t.Surface).BorderEndWidth(1).BorderColor(t.Border).Children(func() {
 		ui.Row(c).Padding(6, 4).Gap(9).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Size(32, 32).Radius(9).Background(t.Accent).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
@@ -25,7 +34,7 @@ func (a *workspace) sidebar(c *ui.Context) {
 				ui.Text(c, "NetScope").FontSize(19).Bold().SingleLine()
 				subtitle := a.tr("Network diagnostics")
 				if short {
-					subtitle = "v" + appVersion + " · " + a.tr("LOCAL ONLY")
+					subtitle = "v" + appVersion + " · " + a.tr("LOCAL DATA")
 				}
 				ui.Text(c, subtitle).FontSize(10).TextColor(t.TextMuted).SingleLine()
 			})
@@ -40,8 +49,8 @@ func (a *workspace) sidebar(c *ui.Context) {
 		}
 		ui.Divider(c)
 		current := strconv.Itoa(a.page)
-		reveal := a.trail.reveal || compact != a.trail.compact
-		a.trail.reveal, a.trail.compact = false, compact
+		reveal := a.trail.reveal || h != a.trail.sidebarHeight
+		a.trail.reveal, a.trail.sidebarHeight = false, h
 		if ui.Sidebar(c.Key("navigation"), &current, func() {
 			for group, section := range navigation {
 				items := func() {
@@ -51,10 +60,8 @@ func (a *workspace) sidebar(c *ui.Context) {
 						if id == 1 && a.library.store == nil {
 							label = "Session history"
 						}
-						item := ui.SidebarItem(c, strconv.Itoa(id), navIcons[spec.icon], a.tr(label)).Padding(4, 8).Gap(7).Radius(7).Tooltip(a.tr(spec.title))
-						if compact {
-							item.Padding(1, 8).MinHeight(21)
-						}
+						item := ui.SidebarItem(c, strconv.Itoa(id), navIcons[spec.icon], a.tr(label)).
+							Padding(1, 8).MinHeight(rowHeight).Gap(7).Radius(7).Tooltip(a.tr(spec.title))
 						if reveal && id == a.page {
 							item.ScrollIntoView()
 						}
@@ -67,7 +74,7 @@ func (a *workspace) sidebar(c *ui.Context) {
 					items()
 					continue
 				}
-				sectionElement := ui.SidebarSection(c, a.tr(section.title), nil, items)
+				sectionElement := ui.SidebarSection(c, a.tr(section.title), nil, items).Gap(1)
 				if group > 0 {
 					sectionElement.Margin(6, 0, 0, 0)
 				}
@@ -83,7 +90,7 @@ func (a *workspace) sidebar(c *ui.Context) {
 		ui.Divider(c)
 		ui.Row(c).Padding(4, 2).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Box(c).Size(6, 6).Radius(3).Background(t.Success)
-			ui.Text(c, a.tr("LOCAL ONLY")).FontSize(10).Bold().TextColor(t.TextMuted)
+			ui.Text(c, a.tr("LOCAL DATA")).FontSize(10).Bold().TextColor(t.TextMuted)
 			ui.Spacer(c)
 			ui.Text(c, "v"+appVersion).FontSize(10).TextColor(t.TextMuted)
 		})
@@ -190,7 +197,7 @@ func (a *workspace) statusBar(c *ui.Context) {
 				action = "View result"
 			}
 			if ui.Button(c, a.tr(action)).Tooltip(a.tr(pages[v.page].title)).Clicked() {
-				a.navigate(v.page)
+				a.openActivity(v.page, result)
 			}
 		}
 		if result && ui.Button(c.Key("dismiss-task"), a.tr("Dismiss")).Clicked() {
@@ -199,11 +206,22 @@ func (a *workspace) statusBar(c *ui.Context) {
 		if v.stop != nil && (v.page != a.page || a.storageBusy()) && ui.Button(c, a.tr(v.action)).Disabled(v.disabled).Clicked() {
 			v.stop()
 		}
-		if a.library.problem != "" {
+		if a.library.problem == "Session not saved" && a.sessions.saveFailed() {
+			if a.page == sessionPage && a.sessions.tab == 0 {
+				ui.Text(c, a.tr("Session not saved")).FontSize(11).TextColor(t.Danger)
+			} else if ui.Button(c.Key("review-unsaved-session"), a.tr("Review session")).TextColor(t.Danger).Tooltip(a.tr("Session not saved")).Clicked() {
+				a.openActivity(sessionPage, false)
+			}
+		} else if a.library.problem != "" {
 			if a.page == 14 {
 				ui.Text(c, a.tr("History storage error")).FontSize(10).TextColor(t.Danger).Tooltip(a.library.problem)
 			} else if ui.Button(c.Key("open-storage-error"), a.tr("History storage error")).TextColor(t.Danger).Tooltip(a.tr("Open settings")).Clicked() {
 				a.navigate(14)
+				a.settings.jumpToBackup = true
+			}
+		} else if a.page != 14 && a.settingsChanged() && !a.settings.saving {
+			if ui.Button(c.Key("pending-settings"), a.tr("Unsaved settings")).TextColor(t.Warning).Tooltip(a.tr("Review unapplied preferences")).Clicked() {
+				a.reviewSettingsDraft()
 			}
 		} else if a.library.historyDisabled {
 			ui.Text(c, a.tr("History off")).FontSize(10).TextColor(t.TextMuted)

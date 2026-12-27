@@ -22,6 +22,10 @@ func (f *advancedForm) clearSignIn() {
 	f.user, f.password = "", ""
 }
 
+func (f *advancedForm) needsProxy(page int) bool {
+	return page == 7 || f.compare || f.localDNS || f.auth && (f.user != "" || f.password != "")
+}
+
 type liveEvent struct {
 	route string
 	event protocol.Event
@@ -33,6 +37,7 @@ type advancedEvent struct {
 	err      error
 }
 type advancedResult struct {
+	edited, invalid                        bool
 	reports                                []protocol.Report
 	previous                               []protocol.Report
 	compareOpen                            bool
@@ -93,10 +98,12 @@ func (s *advancedState) start(page int) {
 		c.Password = f.password
 	}
 	if page == 7 && c.Proxy == "" {
+		v.invalid = true
 		v.message = "Enter a proxy endpoint"
 		return
 	}
 	if err := protocol.Validate(c); err != nil {
+		v.invalid = true
 		v.message = err.Error()
 		return
 	}
@@ -181,6 +188,8 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 	locked := a.anyBusy() || a.closing
 	reader := &a.readers[page]
 	ui.Scroll(c.Key(fmt.Sprintf("advanced-%d", page))).TrackScroll(&reader.scroll).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
+		before := *f // Frame-local only. Never store the form alongside a result.
+		var submitted, clearedDraft bool
 		ui.Column(c).Background(t.Surface).Border(1, t.Border).Radius(10).Padding(14).Gap(10).Children(func() {
 			label := "TARGET URL · GET"
 			placeholder := "https://example.com/path"
@@ -201,13 +210,14 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 				target := ui.TextInput(c.Key("advanced-target"), &f.target).Label(a.tr("Protocol target")).Placeholder(placeholder).Grow(1).MaxLength(4096).Disabled(locked)
 				if target.Changed() && page == 9 && f.message != "" {
 					f.message = ""
-					v.message = "Message draft cleared after the endpoint changed"
+					clearedDraft = true
 				}
 				if s.busy && s.page == page {
 					if ui.Button(c, a.tr("Cancel observation")).Disabled(s.canceling).Clicked() {
 						s.stop()
 					}
 				} else if ui.PrimaryButton(c, a.tr("Run observation")).Disabled(locked).Clicked() || target.Submitted() && !locked {
+					submitted = true
 					s.start(page)
 				}
 			})
@@ -223,7 +233,11 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 				}
 			}
 			if page != 6 && !(page == 5 && f.http3) {
-				ui.Text(c, a.tr("PROXY (optional except Proxy Inspector)")).FontSize(11).Bold().TextColor(t.TextMuted)
+				proxyLabel := "PROXY (optional)"
+				if f.needsProxy(page) {
+					proxyLabel = "PROXY (required)"
+				}
+				ui.Text(c, a.tr(proxyLabel)).FontSize(11).Bold().TextColor(t.TextMuted)
 				if ui.TextInput(c.Key("proxy"), &f.proxy).Label(a.tr("Proxy endpoint")).Placeholder(a.tr("http://127.0.0.1:8080 · socks5://127.0.0.1:1080")).MaxLength(256).Disabled(locked).Changed() {
 					f.clearSignIn()
 				}
@@ -247,6 +261,7 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 				}
 			}
 			if page == 9 {
+				ui.Text(c, a.tr("MESSAGE (optional)")).FontSize(11).Bold().TextColor(t.TextMuted)
 				ui.TextInput(c.Key("ws-message"), &f.message).Label(a.tr("Optional WebSocket text")).Placeholder(a.tr("Optional text to send once per route (cleared on run)")).MaxLength(4096).Disabled(locked)
 			}
 			ui.Row(c).Gap(12).Wrap().Children(func() {
@@ -258,9 +273,23 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 					ui.Checkbox(c.Key("repeat"), &f.repeat, a.tr("Repeat for reuse")).Disabled(locked)
 				}
 				if page != 9 && !f.http3 {
-					ui.Checkbox(c.Key("http1"), &f.http1, a.tr("HTTP/1.1 only")).Disabled(locked)
+					h1 := "HTTP/1.1 only"
+					if page == 6 {
+						h1 = "Offer only HTTP/1.1 via ALPN"
+					}
+					ui.Checkbox(c.Key("http1"), &f.http1, a.tr(h1)).Disabled(locked)
 				}
 			})
+			if before != *f && !s.busy {
+				if submitted {
+					v.edited = len(v.reports) > 0
+				} else {
+					v.inputsChanged()
+					if clearedDraft {
+						v.message = "Message draft cleared after the endpoint changed"
+					}
+				}
+			}
 			note := "Explicit GET · no redirects, cookies or system proxy · body capped at 1 MiB."
 			if page == 5 && f.http3 {
 				note = "Direct HTTPS over QUIC only; no TCP fallback, proxy or 0-RTT."
@@ -283,7 +312,11 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 				ui.Text(c, a.tr(status)).FontSize(12).TextColor(t.Accent)
 			}
 			if v.message != "" {
-				ui.Text(c, a.tr(v.message)).FontSize(12).TextColor(t.TextMuted)
+				color := t.TextMuted
+				if v.invalid {
+					color = t.Danger
+				}
+				ui.Text(c, a.tr(v.message)).FontSize(12).TextColor(color)
 			}
 		})
 		if s.busy && s.page == page && len(v.live) > 0 {
@@ -298,21 +331,15 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 		}
 		if len(v.reports) == 0 {
 			if !s.busy || s.page != page {
-				ui.Column(c).Padding(20).Gap(6).Border(1, t.Border).Radius(10).Children(func() {
-					ui.Text(c, a.tr("Ready to observe")).FontSize(17).Bold()
-					ui.Text(c, a.tr("Run an authorized endpoint to inspect the actual connection and protocol evidence. No payload content is retained.")).FontSize(12).TextColor(t.TextMuted)
-				})
+				a.protocolGuide(c, page, f, v.invalid)
 			}
 			return
 		}
 		v.selected = selectedIndex(v.selected, len(v.reports))
-		reader.mark(ui.Row(c)).Gap(8).Children(func() {
-			ui.Text(c, a.tr("Observations")).FontSize(16).Bold()
-			ui.Spacer(c)
-			if ui.Button(c, a.tr("Copy selected report")).Clicked() {
-				a.copyText(c, v.reports[v.selected].Text())
-			}
-		})
+		if a.resultHeading(c, page, a.tr("Observations"), v.edited, s.busy && s.page == page, v.reports[v.selected].Text) {
+			*v = advancedResult{}
+			return
+		}
 		ui.Column(c).Background(t.Surface).Border(1, t.Border).Radius(cardRadius).Children(func() {
 			for i, r := range v.reports {
 				if i > 0 {
@@ -325,7 +352,11 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 				row.Children(func() {
 					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 						ui.Textf(c, a.tr("%s · request %d"), a.tr(r.Route), r.Request).Bold().FontSize(12).SingleLine()
-						ui.Textf(c, a.tr("%s · %s"), a.tr(r.State), r.HTTPVersion).FontSize(11).TextColor(t.TextMuted)
+						detail := a.tr(r.State)
+						if r.HTTPVersion != "" {
+							detail += " · " + r.HTTPVersion
+						}
+						ui.Text(c, detail).FontSize(11).TextColor(t.TextMuted)
 					})
 					if r.Status > 0 {
 						code := ui.Textf(c, a.tr("%d"), r.Status).Width(32).FontSize(12).Bold()

@@ -198,7 +198,7 @@ var zh = map[string]string{
 	"Invalid interval":       "无效间隔",
 	"Invalid slow threshold": "无效慢响应阈值",
 	"LIBRARY":                "数据与设置",
-	"LOCAL ONLY":             "仅本地",
+	"LOCAL DATA":             "本地存储",
 	"Language":               "语言",
 	"Last %d observations · sample availability %s (%d/%d) · mean %s": "最近 %d 条观测 · 采样可用率 %s（%d/%d）· 平均 %s",
 	"Last: %s · %s · %s": "最近：%s · %s · %s",

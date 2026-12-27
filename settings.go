@@ -8,11 +8,13 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"netscope/internal/journal"
+	"netscope/internal/probe"
 )
 
 type settingsState struct {
 	scroll                                ui.ScrollState
 	jumpToBackup                          bool
+	jumpToPrivacy                         bool
 	applyNotice                           string
 	applyFailed                           bool
 	fileResult                            chan fileSelection
@@ -25,6 +27,7 @@ type settingsState struct {
 	selected                              string
 	confirm                               bool
 	confirmName                           string
+	discardSessionID                      string
 	preview                               journal.BackupPreview
 	check                                 journal.StorageCheck
 	showCheck                             bool
@@ -34,6 +37,7 @@ type settingsState struct {
 func (s *settingsState) resetRestore() {
 	s.confirm = false
 	s.confirmName = ""
+	s.discardSessionID = ""
 	s.preview = journal.BackupPreview{}
 }
 
@@ -46,10 +50,16 @@ func (a *workspace) applyPreferences() {
 func (a *workspace) applyPreferenceChanges(previous *journal.Preferences) {
 	a.library.historyDisabled = !a.prefs.SaveHistory
 	if previous == nil || previous.ProbeCount != a.prefs.ProbeCount {
+		if a.tools.count != a.prefs.ProbeCount && a.tools.mode != 2 {
+			a.tools.probeInputsChanged(false)
+		}
 		a.tools.count = a.prefs.ProbeCount
 	}
 	if previous == nil || previous.Deadline != a.prefs.Deadline {
 		for i := range a.advanced.forms {
+			if a.advanced.forms[i].deadline != a.prefs.Deadline {
+				a.advanced.results[i].inputsChanged()
+			}
 			a.advanced.forms[i].deadline = a.prefs.Deadline
 		}
 	}
@@ -58,6 +68,13 @@ func (a *workspace) applyPreferenceChanges(previous *journal.Preferences) {
 	a.advanced.keepPrevious = a.prefs.SaveHistory
 	if !a.prefs.SaveHistory {
 		a.history = nil
+		if a.sessions.saveFailed() {
+			a.sessions.memoryOnly = true
+			a.sessions.notice = "Session kept in memory only"
+			if a.library.problem == "Session not saved" {
+				a.library.problem = ""
+			}
+		}
 		a.sessions.failedSave = nil
 		a.library.scheduler.PauseAll()
 		for i := range a.advanced.results {
@@ -100,6 +117,22 @@ func (a *workspace) refreshBackups() {
 
 func (a *workspace) settingsChanged() bool {
 	return a.settings.initialized && a.settings.draft != a.prefs
+}
+
+func (a *workspace) openPrivacy() {
+	a.navigate(14)
+	a.settings.jumpToPrivacy, a.settings.jumpToBackup = true, false
+}
+
+// Start at the first changed section. A reminder about the appearance
+// must not land below the very controls the user needs to review.
+func (a *workspace) reviewSettingsDraft() {
+	a.navigate(14)
+	s := &a.settings
+	other := s.draft
+	other.SaveHistory = a.prefs.SaveHistory
+	s.jumpToPrivacy = other == a.prefs && s.draft.SaveHistory != a.prefs.SaveHistory
+	s.jumpToBackup, s.scroll.Y = false, 0
 }
 
 func (a *workspace) discardSettings() {
@@ -169,6 +202,7 @@ func (a *workspace) settingsView(c *ui.Context) {
 		a.refreshBackups()
 	}
 	locked := a.anyBusy() || a.library.scheduler.EnabledCount() > 0 || s.fileResult != nil
+	before := s.draft
 	ui.Scroll(c.Key("settings-scroll")).TrackScroll(&s.scroll).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
 		ui.Column(c).Padding(12).Gap(8).Background(t.Surface).Border(1, t.Border).Radius(cardRadius).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -196,7 +230,11 @@ func (a *workspace) settingsView(c *ui.Context) {
 				ui.Segmented(c.Key("default-deadline"), &s.draft.Deadline, "10 s", "20 s", "60 s").Disabled(locked)
 			})
 			ui.Divider(c)
-			ui.Text(c, a.tr("Privacy")).FontSize(16).Bold()
+			privacy := ui.Text(c, a.tr("Privacy")).FontSize(16).Bold()
+			if s.jumpToPrivacy {
+				privacy.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollStart})
+				s.jumpToPrivacy = false
+			}
 			ui.Checkbox(c.Key("history-enabled"), &s.draft.SaveHistory, a.tr("Save diagnostic history")).Disabled(locked)
 			if a.library.store == nil {
 				ui.Text(c, a.tr("Only temporary connection reports can be kept until the database reopens or the app closes.")).FontSize(11).TextColor(t.TextMuted)
@@ -207,6 +245,9 @@ func (a *workspace) settingsView(c *ui.Context) {
 				a.pauseMonitorsHint(c)
 			} else if locked && !s.saving && s.fileResult == nil {
 				ui.Text(c, a.tr("Pause monitors and finish active tasks before changing settings.")).FontSize(11).TextColor(t.TextMuted)
+			}
+			if s.draft != before {
+				s.applyNotice, s.applyFailed = "", false
 			}
 			changed := a.settingsChanged()
 			if s.applyFailed {
@@ -289,6 +330,9 @@ func (a *workspace) restoreSelected() {
 		s.notice = "Backup selection changed; confirm again"
 		return
 	}
+	if !a.sessionReadyForRestore() {
+		return
+	}
 	a.startRestore(s.preview)
 }
 func (a *workspace) finishRestore(safety string) {
@@ -298,21 +342,25 @@ func (a *workspace) finishRestore(safety string) {
 	a.sessions = sessionState{}
 	a.report = nil
 	a.reportNote = ""
+	if a.lastTask.page != 14 {
+		a.lastTask = taskReceipt{}
+	}
 	a.readers = [len(pages)]resultViewport{}
 	a.tools.samples = nil
 	a.tools.hold = nil
 	a.tools.records = nil
+	a.tools.selectedSample, a.tools.config, a.tools.query = 0, probe.Config{}, ""
+	a.tools.message, a.tools.dnsMessage = "", ""
+	a.tools.probeEdited, a.tools.dnsEdited = false, false
 	a.advanced.results = [5]advancedResult{}
 	a.network.route = nil
 	a.network.rounds = nil
-	a.network.transfers = nil
-	a.network.points = nil
-	a.network.labels = nil
-	a.network.speedWindow.reset()
-	a.network.speedRoute = 0
-	a.network.speedIndex = 0
-	a.network.ip = nil
-	a.network.labReport = nil
+	a.network.routeDetail, a.network.routeEdited = 0, false
+	a.network.clearTransfers()
+	a.network.message = [3]string{}
+	a.network.ip, a.network.ipEdited = nil, false
+	a.network.localAddressView = localAddressView{}
+	a.network.clearLab()
 	s.notice = "Restore completed; reloading local workspace…"
 	a.reloadLocalData(a.library.store, func(e error) {
 		label := "Restore complete; safety backup"

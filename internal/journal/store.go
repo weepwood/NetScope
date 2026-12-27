@@ -34,7 +34,7 @@ type Filter struct {
 	HTTP                HTTPRange
 	TaskID              int64
 	BeforeID, ThroughID int64
-	Since               time.Time
+	Since, Until        time.Time // Inclusive start, exclusive end. Zero leaves that side open.
 	AnomaliesOnly       bool
 	Limit               int
 }

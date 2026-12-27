@@ -29,6 +29,7 @@ type libraryState struct {
 	taskPending                    bool
 	monitorScroll                  ui.ScrollState
 	monitorJump, monitorQuery      string
+	monitorFilter                  int
 	scheduler                      monitor.Scheduler
 	tasks                          []journal.Task
 	selectedTask                   int64
@@ -321,8 +322,8 @@ func (l *libraryState) addTask() {
 		l.trendWindow.reset()
 		l.name = ""
 		l.target = ""
-		l.monitorQuery = ""
-		l.monitorJump = fmt.Sprintf("task-%d", id)
+		l.monitorQuery, l.monitorFilter = "", allMonitors
+		l.revealMonitor(id)
 		l.monitorNotice = "Monitor added (paused)"
 		l.dirty = true
 	}
@@ -488,6 +489,10 @@ func (a *workspace) monitorView(c *ui.Context) {
 		if l.store == nil {
 			ui.Text(c, a.tr("Monitoring unavailable: local database not open.")).Bold()
 			ui.Text(c, l.problem).TextColor(t.TextMuted)
+			if ui.Button(c, a.tr("Open settings")).Clicked() {
+				a.navigate(14)
+				a.settings.jumpToBackup = true
+			}
 			return
 		}
 		ui.Row(c).Gap(8).Wrap().Children(func() {
@@ -501,31 +506,36 @@ func (a *workspace) monitorView(c *ui.Context) {
 				})
 			}
 		})
-		ui.Row(c).Gap(8).Children(func() {
+		ui.Row(c).Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
 			ui.Text(c, a.tr("Monitors")).FontSize(17).Bold()
 			ui.Spacer(c)
+			if a.monitorBusy() && ui.Button(c, a.tr("Locate running")).Clicked() {
+				l.revealScheduledMonitor()
+			}
 			if len(l.tasks) > 0 && ui.Button(c, a.tr("New monitor…")).Disabled(l.taskPending || len(l.tasks) >= journal.MaxTasks || a.storageBusy()).Clicked() {
 				l.monitorJump = "add"
 			}
-			if ui.Button(c, a.tr("Pause all")).Disabled(l.scheduler.EnabledCount() == 0 && !a.monitorBusy()).Clicked() {
+			if ui.Button(c, a.tr("Pause all")).Tooltip(a.tr("Includes monitors outside the current filter.")).Disabled(l.scheduler.EnabledCount() == 0).Clicked() {
 				l.scheduler.PauseAll()
 			}
 		})
 		ui.Text(c, a.tr("Paused on startup · single active observation · only while this app is open.")).FontSize(11).TextColor(t.TextMuted)
 		if l.historyDisabled {
-			ui.Text(c, a.tr("Monitoring is disabled while history saving is off.")).FontSize(12).TextColor(t.Warning)
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, a.tr("Monitoring is disabled while history saving is off.")).FontSize(12).TextColor(t.Warning).Grow(1).MinWidth(0)
+				if ui.Button(c, a.tr("Open settings")).Clicked() {
+					a.openPrivacy()
+				}
+			})
 		}
-		if len(l.tasks) > 3 || l.monitorQuery != "" {
-			ui.SearchField(c.Key("monitor-search"), &l.monitorQuery).Label(a.tr("Search monitors")).Placeholder(a.tr("Search by monitor name or target")).MaxLength(256)
-		}
+		a.monitorFiltersView(c)
 		if len(l.tasks) == journal.MaxTasks {
 			ui.Text(c, a.tr("Monitor limit reached")).FontSize(12).TextColor(t.Warning)
 		}
-		q := strings.ToLower(strings.TrimSpace(l.monitorQuery))
 		shown := 0
 		selectedShown := false
 		for _, task := range l.tasks {
-			if q != "" && !strings.Contains(strings.ToLower(task.Name+" "+task.Kind+" "+task.Target), q) {
+			if !l.matchesMonitor(task) {
 				continue
 			}
 			shown++
@@ -628,9 +638,9 @@ func (a *workspace) monitorView(c *ui.Context) {
 			})
 			ui.Row(c).Gap(8).Wrap().Children(func() {
 				ui.Text(c, a.tr("Interval (s)")).FontSize(11)
-				ui.TextInput(c.Key("monitor-interval"), &l.interval).Width(80).MaxLength(4).Disabled(locked)
+				ui.TextInput(c.Key("monitor-interval"), &l.interval).Label(a.tr("Interval in seconds")).Width(80).MaxLength(4).Disabled(locked)
 				ui.Text(c, a.tr("Slow (ms)")).FontSize(11)
-				ui.TextInput(c.Key("monitor-slow"), &l.slow).Width(80).MaxLength(5).Disabled(locked)
+				ui.TextInput(c.Key("monitor-slow"), &l.slow).Label(a.tr("Slow threshold in milliseconds")).Width(80).MaxLength(5).Disabled(locked)
 				ui.Spacer(c)
 				if ui.PrimaryButton(c, a.tr("Add paused monitor")).Disabled(len(l.tasks) >= journal.MaxTasks || locked).Clicked() {
 					l.addTask()
@@ -850,13 +860,7 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 		}
 		a.libraryMessages(c)
 		if len(l.history.Records) == 0 {
-			label := "No matching observations"
-			if l.refreshPending {
-				label = "Loading history…"
-			} else if l.dirty {
-				label = "History unavailable. Refresh to retry."
-			}
-			ui.Text(c, a.tr(label)).TextColor(t.TextMuted)
+			a.historyEmpty(c)
 		}
 		for _, r := range l.history.Records {
 			ui.Column(c.Key(fmt.Sprintf("record-%d", r.ID))).Padding(10).Gap(5).Radius(8).Background(t.Surface).Border(1, t.Border).Children(func() {
@@ -891,25 +895,38 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 				}
 				if l.selectedRecord == r.ID {
 					a.detailPanel(c, fmt.Sprintf("record-detail-%d", r.ID), func() {
-						ui.Text(c, a.tr("Observation details")).FontSize(13).Bold()
+						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, a.tr("Observation details")).FontSize(13).Bold().Grow(1)
+							if l.removal.ids == nil && ui.Button(c, a.tr("Remove…")).TextColor(t.Danger).Disabled(!a.mayRemoveHistory()).Clicked() {
+								a.reviewRemoval(r.ID)
+							}
+						})
 						ui.Text(c, r.Target).FontSize(12)
 						ui.Text(c, a.observationStamp(r, "2006-01-02 15:04:05 MST")).FontSize(11).TextColor(t.TextMuted)
 						a.recordFacts(c, r)
-						ui.Text(c, r.Note).FontSize(11).TextColor(t.TextMuted)
-						ui.Row(c).Gap(8).Wrap().Children(func() {
+						ui.Row(c).Gap(6).Wrap().Children(func() {
 							if ui.Button(c, a.tr("Copy summary")).Clicked() {
 								a.copyText(c, recordSummary(r))
 							}
 							if ui.Button(c, a.tr("Related evidence")).Disabled(recordHost(r.Kind, r.Target) == "").Clicked() {
 								a.openAnalysisAt(r.Kind, r.Target, r.ID)
 							}
+							if l.removal.ids == nil && recordHost(r.Kind, r.Target) != "" {
+								label, hint := a.tr("Set as A"), a.tr("Set baseline")
+								if id := a.analysis.previousBaseline(r); id != 0 {
+									label, hint = a.tr("Compare with A"), a.tr("Baseline")+" "+selectionID(id)
+								}
+								if ui.Button(c, label).Tooltip(hint).Disabled(a.storageBusy() || l.refreshPending || l.dirty).Clicked() {
+									a.compareFromHistory(r)
+								}
+							}
 							if ui.Button(c, a.tr("Copy target")).Clicked() {
 								a.copyText(c, r.Target)
 							}
-							if l.removal.ids == nil && ui.Button(c, a.tr("Remove…")).TextColor(t.Danger).Disabled(!a.mayRemoveHistory()).Clicked() {
-								a.reviewRemoval(r.ID)
-							}
 						})
+						if r.Note != "" {
+							ui.Text(c, r.Note).FontSize(11).TextColor(t.TextMuted)
+						}
 					})
 				}
 			})
@@ -918,6 +935,8 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 	})
 	if l.exportOpen {
 		a.exportDialog(c)
+	} else if l.datePicker.open {
+		a.historyDateDialog(c)
 	} else if l.retentionOpen {
 		a.retentionDialog(c)
 	} else if l.removal.open {
