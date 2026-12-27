@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #include <limits.h>
+#include <mach/machine.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +17,7 @@ int main(int argc, char **argv) {
         NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
         NSString *path = [NSString stringWithUTF8String:argv[2]];
         if (!app || ![app.executableURL.path isEqualToString:path]) return 3;
+        if (!strcmp(argv[3], "intel")) return app.executableArchitecture == CPU_TYPE_X86_64 ? 0 : 6;
         if (!strcmp(argv[3], "quit")) return [app terminate] ? 0 : 4;
         if (strcmp(argv[3], "bounds")) return 2;
 

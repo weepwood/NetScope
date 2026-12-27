@@ -63,7 +63,17 @@ for target in arm64 universal; do
     [[ $(readlink "$mounted/Applications") == "/Applications" ]]
     verify_bundle "$mounted/NetScope.app" "$target"
     if [[ "$target" == universal ]]; then
-        python3 scripts/test-macos-app.py --app "$mounted/NetScope.app" --measure-idle
+        checks=(--app "$mounted/NetScope.app" --measure-idle)
+        # The hosted runner may already support translated x86_64 processes.
+        # Never install Rosetta or invoke its installer on a developer's Mac.
+        if [[ "${GITHUB_ACTIONS:-}" == true && $(uname -m) == arm64 ]]; then
+            if /usr/bin/arch -x86_64 /usr/bin/true; then
+                checks+=(--check-intel-slice)
+            else
+                echo "::warning::x86_64 execution unavailable, verified Intel slice statically only"
+            fi
+        fi
+        python3 scripts/test-macos-app.py "${checks[@]}"
     else
         python3 scripts/test-macos-app.py --app "$mounted/NetScope.app"
     fi

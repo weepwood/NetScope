@@ -63,14 +63,15 @@ def measure_idle(app):
           flush=True)
 
 
-def run_window(folder, home, exe, profile=False, blocked=False):
+def run_window(folder, home, exe, profile=False, blocked=False, intel=False):
     tmp = home / "tmp"
     tmp.mkdir(parents=True, exist_ok=True, mode=0o700)
     env = dict(HOME=str(home), CFFIXED_USER_HOME=str(home), TMPDIR=str(tmp) + "/",
                LANG="en_US.UTF-8", PATH="/usr/bin:/bin:/usr/sbin:/sbin")
     # Use files for logs so a noisy failure cannot fill a pipe and block exit.
     with (home / "stderr.log").open("wb") as log:
-        app = subprocess.Popen([exe], cwd=home, env=env, stdout=subprocess.DEVNULL, stderr=log)
+        command = ["/usr/bin/arch", "-x86_64", exe] if intel else [exe]
+        app = subprocess.Popen(command, cwd=home, env=env, stdout=subprocess.DEVNULL, stderr=log)
 
         def window(action):
             require(app.poll() is None, "test process exited unexpectedly")
@@ -89,6 +90,8 @@ def run_window(folder, home, exe, profile=False, blocked=False):
                 time.sleep(0.2)
             else:
                 raise RuntimeError("no visible test window of at least 800x560 in this desktop session")
+            if intel:
+                require(window("intel").returncode == 0, "unexpected architecture of running universal app")
             if blocked:
                 require(not (home / DATABASE).exists(), "opened history without the instance lock")
             else:
@@ -175,6 +178,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--measure-idle", action="store_true",
                         help="sample idle process CPU time and resident memory for 32 seconds")
+    parser.add_argument("--check-intel-slice", action="store_true",
+                        help="launch a universal app's x86_64 slice on a host with Rosetta")
     target = parser.add_mutually_exclusive_group()
     target.add_argument("--app", type=Path, help="test this packaged NetScope.app directly")
     target.add_argument("--arch", choices=("arm64", "amd64"),
@@ -182,7 +187,14 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("a macOS desktop session is required")
+    if args.check_intel_slice and args.app is None:
+        parser.error("--check-intel-slice requires --app")
     with tempfile.TemporaryDirectory(prefix="netscope-smoke-") as tmp:
         directory = Path(tmp).resolve()
         executable = build(directory, args.arch, args.app)
         exercise(directory, executable, args.measure_idle)
+        if args.check_intel_slice:
+            home = directory / "intel slice"
+            run_window(directory, home, executable, intel=True)
+            verify_database(home / DATABASE, [])
+            print("PASS universal app x86_64 launch, instance lock, SQLite integrity and quit", flush=True)
