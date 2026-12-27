@@ -40,30 +40,43 @@ func decodeSession(id string, at int64, raw string) (session.Session, error) {
 	}
 	return s, nil
 }
-func readSessions(ctx context.Context, q dbQuery) ([]session.Session, error) {
-	rows, e := q.QueryContext(ctx, "SELECT id,at_ms,evidence FROM sessions ORDER BY at_ms DESC,id DESC LIMIT ?", session.MaxSessions+1)
-	if e != nil {
-		return nil, e
+func visitSessions(ctx context.Context, q dbQuery, visit func(session.Session, string)) error {
+	rows, err := q.QueryContext(ctx, "SELECT id,at_ms,evidence FROM sessions ORDER BY at_ms DESC,id DESC LIMIT ?", session.MaxSessions+1)
+	if err != nil {
+		return err
 	}
 	defer rows.Close()
-	var out []session.Session
+	n := 0
 	for rows.Next() {
+		if n >= session.MaxSessions {
+			return errors.New("too many saved sessions")
+		}
 		var id, raw string
 		var at int64
-		if e = rows.Scan(&id, &at, &raw); e != nil {
-			return nil, e
+		if err := rows.Scan(&id, &at, &raw); err != nil {
+			return err
 		}
-		s, e := decodeSession(id, at, raw)
-		if e != nil {
-			return nil, e
+		v, err := decodeSession(id, at, raw)
+		if err != nil {
+			return err
 		}
-		out = append(out, s)
+		visit(v, raw)
+		n++
 	}
-	if len(out) > session.MaxSessions {
-		return nil, errors.New("too many saved sessions")
-	}
-	return out, rows.Err()
+	return rows.Err()
 }
+
+func readSessions(ctx context.Context, q dbQuery) ([]session.Session, error) {
+	var out []session.Session
+	err := visitSessions(ctx, q, func(v session.Session, _ string) {
+		out = append(out, v)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (s *Store) Sessions(ctx context.Context) ([]session.Session, error) {
 	return readSessions(ctx, s.db)
 }

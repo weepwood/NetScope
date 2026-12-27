@@ -142,8 +142,7 @@ func (a *workspace) changeRetention(days int) {
 		l.retentionPending = false
 		if err == nil {
 			l.days = days
-			a.sessions.loaded = false
-			a.sessions.saved = nil
+			a.sessions.archive.discard()
 		}
 		a.finishDataChange(err, "Retention updated; expired records removed")
 	}

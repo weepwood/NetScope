@@ -20,29 +20,24 @@ type sessionEvent struct {
 	err    error
 }
 type sessionState struct {
-	search                                     string
-	listPage                                   int
-	streamView                                 int
-	target, proxy, user, password              string
-	family                                     int
-	longTCP, route, stream, authorized         bool
-	skipTCP, nativeRoute, http3                bool
-	tcpCount                                   int
-	confirmed                                  session.Config
-	busy, canceling                            bool
-	cancel                                     context.CancelFunc
-	events                                     chan sessionEvent
-	progress                                   string
-	count                                      int
-	current                                    *session.Session
-	saved                                      []session.Session
-	loaded, loading, savePending, clearPending bool
-	selected, remove                           string
-	clear                                      bool
-	deleting                                   map[string]bool
-	notice                                     string
-	stage, observation, metric, index          int
-	window                                     chartWindow
+	tab                                int
+	archive                            sessionArchive
+	streamView                         int
+	target, proxy, user, password      string
+	family                             int
+	longTCP, route, stream, authorized bool
+	skipTCP, nativeRoute, http3        bool
+	tcpCount                           int
+	confirmed                          session.Config
+	busy, canceling                    bool
+	cancel                             context.CancelFunc
+	events                             chan sessionEvent
+	progress                           string
+	count                              int
+	current                            *session.Session
+	notice                             string
+	stage, observation, metric, index  int
+	window                             chartWindow
 }
 
 func (s *sessionState) config() session.Config {
@@ -75,12 +70,7 @@ func (a *workspace) startSession() {
 	}
 	s.revoke()
 	s.current = nil
-	s.selected = ""
-	s.stage = 0
-	s.observation = 0
-	s.window.reset()
-	s.index = 0
-	s.metric = 0
+	s.resetReport()
 	s.notice = ""
 	s.progress = "Connection"
 	s.count = 0
@@ -125,23 +115,21 @@ func (a *workspace) collectSession() {
 			}
 			s.current = e.result
 			if a.library.store != nil && !a.library.historyDisabled {
-				s.savePending = true
+				s.notice = "Saving session…"
 				result := *e.result
 				job := journalJob{kind: "save session", write: true, run: func(ctx context.Context, store *journal.Store) (any, error) {
 					return nil, store.SaveSession(ctx, result)
 				}}
 				job.apply = func(_ any, err error) {
-					s.savePending = false
 					if err != nil {
 						s.notice = err.Error()
 						a.library.fail(err)
 						return
 					}
 					s.notice = "Session saved"
-					s.loaded = false
+					s.archive.discard()
 				}
 				if err := a.library.db.submitOrError(job); err != nil {
-					s.savePending = false
 					s.notice = err.Error()
 				}
 			} else {
@@ -153,60 +141,36 @@ func (a *workspace) collectSession() {
 		}
 	}
 }
-func (a *workspace) refreshSessions() {
-	s := &a.sessions
-	if a.library.store == nil || a.storageBusy() || s.loading {
-		return
-	}
-	s.loaded = true
-	s.loading = true
-	s.saved = nil
-	job := journalJob{kind: "load sessions", timeout: 5 * time.Second, run: func(ctx context.Context, store *journal.Store) (any, error) { return store.Sessions(ctx) }}
-	job.apply = func(value any, e error) {
-		s.loading = false
-		if !s.loaded {
-			return // Navigation or a later write invalidated this read.
-		}
-		if e != nil {
-			s.notice = e.Error()
-			return
-		}
-		rows, ok := value.([]session.Session)
-		if !ok {
-			s.notice = "Invalid saved session list"
-			return
-		}
-		s.saved = rows
-		s.listPage = 0
-		if s.selected != "" {
-			found := false
-			for _, v := range rows {
-				if v.ID == s.selected {
-					found = true
-					break
-				}
-			}
-			if !found {
-				s.selected = ""
-				s.stage = 0
-				s.index = 0
-				s.window.reset()
-			}
-		}
-	}
-	if e := a.library.db.submitOrError(job); e != nil {
-		s.loading = false
-		s.loaded = false
-		s.notice = e.Error()
-	}
+func (s *sessionState) resetReport() {
+	s.stage, s.observation, s.index, s.metric, s.streamView = 0, 0, 0, 0, 0
+	s.window.reset()
 }
 
 func (a *workspace) sessionView(c *ui.Context) {
 	s := &a.sessions
 	t := c.Theme()
 	locked := a.anyBusy() || a.closing
-	if !s.loaded && !a.storageBusy() {
-		a.refreshSessions()
+	ui.Row(c).Padding(12, pageInset).Gap(8).Wrap().BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+		if ui.Segmented(c.Key("session-tab"), &s.tab, a.tr("Current session"), a.tr("Saved sessions")).Label(a.tr("Session view")).Disabled(s.busy).Changed() {
+			s.revoke()
+			s.archive.discard()
+			s.resetReport()
+		}
+		if s.tab == 1 {
+			ui.Spacer(c)
+			if s.archive.detail != nil {
+				if ui.Button(c, a.tr("Back to list")).Clicked() {
+					s.archive.detail = nil
+					s.resetReport()
+				}
+			} else if ui.Button(c, a.tr("Refresh")).Disabled(s.archive.loading || a.storageBusy() || a.library.store == nil).Clicked() {
+				s.archive.discard()
+			}
+		}
+	})
+	if s.tab == 1 {
+		a.sessionArchiveView(c)
+		return
 	}
 	if s.authorized && s.confirmed != s.config() {
 		s.authorized = false
@@ -279,150 +243,12 @@ func (a *workspace) sessionView(c *ui.Context) {
 				ui.Text(c, a.tr(s.notice)).FontSize(11).TextColor(t.TextMuted)
 			}
 		})
-		var current *session.Session
-		if s.selected == "" {
-			current = s.current
-		} else {
-			for i := range s.saved {
-				if s.saved[i].ID == s.selected {
-					current = &s.saved[i]
-					break
-				}
-			}
-		}
-		if current != nil {
-			a.sessionReport(c, *current)
-		}
-		ui.Row(c).Gap(8).Wrap().Children(func() {
-			ui.Text(c, a.tr("Saved sessions")).FontSize(16).Bold().Grow(1)
-			if s.current != nil && s.selected != "" {
-				if ui.Button(c, a.tr("Current session")).Clicked() {
-					s.selected = ""
-					s.stage = 0
-					s.window.reset()
-				}
-			}
-			if ui.Button(c, a.tr("Refresh")).Disabled(a.storageBusy() || a.library.store == nil).Clicked() {
-				a.refreshSessions()
-			}
-		})
-		ui.Text(c, a.tr("Up to 100 sessions, shared retention period. Saved evidence includes observed IPs; local database and backups are not encrypted.")).FontSize(11).TextColor(t.TextMuted)
-		if len(s.saved) == 0 {
-			ui.Text(c, a.tr("No saved sessions")).FontSize(12).TextColor(t.TextMuted)
-		}
-		if ui.SearchField(c.Key("session-search"), &s.search).Label(a.tr("Search sessions")).Placeholder(a.tr("Search sessions")).MaxLength(256).Changed() {
-			s.listPage = 0
-			s.remove = ""
-			s.clear = false
-		}
-		rows := filterSessions(s.saved, s.search)
-		n := (len(rows) + 9) / 10
-		s.listPage = selectedIndex(s.listPage, n)
-		if n > 0 {
-			ui.Row(c).Gap(6).Children(func() {
-				if ui.Button(c, a.tr("Newer")).Disabled(s.listPage == 0).Clicked() {
-					s.listPage--
-					s.remove = ""
-				}
-				ui.Textf(c, "%d / %d · %d", min(s.listPage+1, n), n, len(rows)).FontSize(11)
-				if ui.Button(c, a.tr("Older")).Disabled(s.listPage+1 >= n).Clicked() {
-					s.listPage++
-					s.remove = ""
-				}
-			})
-		}
-		if len(rows) == 0 && len(s.saved) > 0 {
-			ui.Text(c, a.tr("No matching sessions")).FontSize(12)
-		}
-		for _, v := range rows[s.listPage*10 : min(s.listPage*10+10, len(rows))] {
-			ui.Column(c.Key("saved-"+v.ID)).Padding(10).Gap(5).Background(t.Surface).Border(1, t.Border).Radius(cardRadius).Children(func() {
-				ui.Row(c).Gap(6).Wrap().Children(func() {
-					ui.Text(c, v.Plan.Origin).FontSize(12).Bold().Grow(1).MinWidth(100).SingleLine().Tooltip(v.Plan.Origin)
-					a.statusText(c, v.State)
-					if ui.Button(c, a.tr("Inspect session")).Clicked() {
-						s.selected = v.ID
-						s.stage = 0
-						s.index = 0
-						s.observation = 0
-						s.window.reset()
-						s.metric = 0
-					}
-					label := "Remove"
-					if s.remove == v.ID {
-						label = "Confirm remove"
-					}
-					if ui.Button(c, a.tr(label)).Disabled(locked).Clicked() {
-						if s.remove != v.ID {
-							s.remove = v.ID
-							s.clear = false
-						} else {
-							if s.deleting == nil {
-								s.deleting = map[string]bool{}
-							}
-							if !s.deleting[v.ID] {
-								s.deleting[v.ID] = true
-								id := v.ID
-								job := journalJob{kind: "delete session", write: true, run: func(ctx context.Context, store *journal.Store) (any, error) { return nil, store.DeleteSession(ctx, id) }}
-								job.apply = func(_ any, e error) {
-									delete(s.deleting, id)
-									s.remove = ""
-									if e != nil {
-										s.notice = e.Error()
-										return
-									}
-									if s.current != nil && s.current.ID == id {
-										s.current = nil
-									}
-									s.loaded = false
-									a.refreshSessions()
-								}
-								if e := a.library.db.submitOrError(job); e != nil {
-									delete(s.deleting, id)
-									s.remove = ""
-									s.notice = e.Error()
-								}
-							}
-						}
-					}
-				})
-				ui.Text(c, v.Started.Local().Format("2006-01-02 15:04:05")+" · "+v.Plan.Family+" · "+ms(v.Duration)+" · "+v.ID[:8]).FontSize(11).TextColor(t.TextMuted)
-			})
-		}
-		if len(s.saved) > 0 {
-			label := "Clear saved sessions"
-			if s.clear {
-				label = "Confirm clear sessions"
-			}
-			if ui.Button(c, a.tr(label)).Disabled(locked).Clicked() {
-				if !s.clear {
-					s.clear = true
-					s.remove = ""
-				} else {
-					if !s.clearPending {
-						s.clearPending = true
-						job := journalJob{kind: "clear sessions", write: true, run: func(ctx context.Context, store *journal.Store) (any, error) { return nil, store.ClearSessions(ctx) }}
-						job.apply = func(_ any, e error) {
-							s.clearPending = false
-							s.clear = false
-							if e != nil {
-								s.notice = e.Error()
-								return
-							}
-							s.current = nil
-							s.selected = ""
-							s.loaded = false
-							a.refreshSessions()
-						}
-						if e := a.library.db.submitOrError(job); e != nil {
-							s.clearPending = false
-							s.notice = e.Error()
-						}
-					}
-				}
-			}
+		if s.current != nil {
+			a.sessionReport(c, *s.current)
 		}
 	})
 }
+
 func (a *workspace) sessionReport(c *ui.Context, r session.Session) {
 	s := &a.sessions
 	t := c.Theme()
@@ -727,17 +553,6 @@ func (a *workspace) sessionProtocol(c *ui.Context, st session.Stage) {
 	ui.Text(c, a.tr("Client observations only; read samples are bounded to the first 64.")).FontSize(11).TextColor(t.TextMuted)
 }
 
-func filterSessions(rows []session.Session, q string) []session.Session {
-	q = strings.ToLower(strings.TrimSpace(q))
-	var out []session.Session
-	for _, v := range rows {
-		if q == "" || strings.Contains(strings.ToLower(v.Plan.Origin+" "+v.ID+" "+v.State), q) {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
 // Archived plans are templates, not executable requests or authorizations.
 // A stored origin deliberately lacks the original path and credentials.
 func (a *workspace) reuseSessionPlan(p session.Plan) {
@@ -746,6 +561,9 @@ func (a *workspace) reuseSessionPlan(p session.Plan) {
 	}
 	s := &a.sessions
 	s.revoke()
+	s.tab = 0
+	s.archive.discard()
+	s.resetReport()
 	s.target = p.Origin
 	s.proxy = p.ProxyOrigin
 	s.family = 0

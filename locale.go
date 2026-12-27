@@ -10,6 +10,21 @@ func (a *workspace) tr(s string) string {
 }
 
 var zh = map[string]string{
+	"Search by origin, date, state or session ID":   "搜索目标、日期、状态或会话编号",
+	"Loading session details…":                      "正在读取会话详情…",
+	"Saving session…":                               "正在保存会话…",
+	"Session view":                                  "会话视图",
+	"Back to list":                                  "返回列表",
+	"Saved sessions cleared":                        "已清空保存的会话",
+	"Saved session removed":                         "已移除会话",
+	"saved sessions changed, review the list again": "会话清单已变化，请重新核对。",
+	"Page %d / %d · %d of %d sessions":              "第 %d / %d 页 · 匹配 %d / %d 个会话",
+	"Loading saved sessions…":                       "正在读取会话…",
+	"Delete all %d saved sessions?":                 "确定删除全部 %d 个已保存会话？",
+	"The search matches %d. Sessions outside the search will also be deleted.": "搜索仅匹配 %d 个会话。搜索范围外的会话也将删除。",
+	"Remove this saved session?":                              "移除此会话？",
+	"Observations, backups and unsaved sessions will remain.": "历史观测、备份和未保存的会话将保留。",
+
 	"Top":         "回到顶部",
 	"Back to top": "回到顶部",
 	"The original observation is no longer available.": "原始观测已不存在。",

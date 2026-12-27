@@ -40,7 +40,7 @@ func (a *workspace) service(now time.Time) bool {
 				l.fail(e)
 				if e == nil {
 					a.analysis.discardEvidence()
-					a.sessions.loaded = false
+					a.sessions.archive.discard()
 					l.dirty = true
 				}
 			}

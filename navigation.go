@@ -23,14 +23,9 @@ func (a *workspace) navigate(page int) {
 	}
 	a.analysis.remove = 0
 	a.sessions.revoke()
-	a.sessions.remove = ""
-	a.sessions.clear = false
-	if page == sessionPage {
-		a.sessions.loaded = false
-	}
-	if a.page == sessionPage {
-		a.sessions.saved = nil
-		a.sessions.loaded = false
+	if page == sessionPage || a.page == sessionPage {
+		a.sessions.tab = 0
+		a.sessions.archive.discard()
 	}
 	if a.page == analysisPage || page == analysisPage {
 		a.analysis.discardEvidence()
@@ -40,7 +35,7 @@ func (a *workspace) navigate(page int) {
 }
 func (a *workspace) shortcuts(c *ui.Context) {
 	// Do not consume keys needed by native text fields or popup controls.
-	if a.commands.open || a.settings.confirm || a.settings.showCheck || a.settings.picker.open || a.library.exportOpen || a.library.retentionOpen {
+	if a.commands.open || a.settings.confirm || a.settings.showCheck || a.settings.picker.open || a.sessions.archive.confirm || a.library.exportOpen || a.library.retentionOpen {
 		return
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyK) {

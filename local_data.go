@@ -100,7 +100,7 @@ func (a *workspace) finishLocalCheck(r storageResult, canceling bool) {
 	}
 	if r.kind == "reopen" {
 		a.analysis.discardEvidence()
-		a.sessions.loaded = false
+		a.sessions.archive.discard()
 		a.reloadLocalData(r.opened, func(err error) {
 			s.notice = "Local database reopened. Saved settings loaded."
 			if err != nil {
