@@ -130,6 +130,9 @@ func (a *workspace) applyPreset(p journal.TargetPreset, page int) {
 	case 0:
 		a.family = p.Family
 	case 3:
+		if a.tools.family != p.Family {
+			a.tools.probeInputsChanged(false)
+		}
 		a.tools.family = p.Family
 	case 5, 6:
 	default:

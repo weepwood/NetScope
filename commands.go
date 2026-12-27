@@ -30,10 +30,16 @@ func (a *workspace) setDirectTarget(t reusableTarget, page, deadline int) {
 		a.diagnosticInputsChanged()
 		a.target = t.origin
 	case 3:
+		if a.tools.host != t.host || a.tools.port != t.port || a.tools.holdEcho {
+			a.tools.probeInputsChanged(false)
+		}
 		a.tools.host, a.tools.port = t.host, t.port
 		a.tools.holdEcho = false
 		a.tools.revokeEcho()
 	case 4:
+		if a.tools.dnsHost != t.host {
+			a.tools.dnsInputsChanged(false)
+		}
 		a.tools.dnsHost = t.host
 	case 5, 6:
 		target := t.origin

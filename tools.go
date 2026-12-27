@@ -40,7 +40,8 @@ type toolState struct {
 	records                         []probe.DNSResult
 	config                          probe.Config
 	query                           string
-	message                         string
+	message, dnsMessage             string
+	probeEdited, dnsEdited          bool
 }
 
 func (s *toolState) begin(job int) (context.Context, context.CancelFunc, chan toolEvent) {
@@ -49,7 +50,11 @@ func (s *toolState) begin(job int) (context.Context, context.CancelFunc, chan to
 	s.canceling = false
 	s.cancel = cancel
 	s.job = job
-	s.message = ""
+	if job == 4 {
+		s.dnsMessage, s.dnsEdited = "", false
+	} else {
+		s.message, s.probeEdited = "", false
+	}
 	s.events = make(chan toolEvent, 128)
 	return ctx, cancel, s.events
 }
@@ -84,17 +89,21 @@ func (s *toolState) collect() string {
 				s.cancel = nil
 				s.events = nil
 				outcome := taskResult(e.err, s.finalState())
+				message := &s.message
+				if s.job == 4 {
+					message = &s.dnsMessage
+				}
 				switch {
 				case errors.Is(e.err, context.Canceled):
-					s.message = "Task canceled"
+					*message = "Task canceled"
 				case e.err != nil:
-					s.message = e.err.Error()
+					*message = e.err.Error()
 				case s.job == 3 && s.hold != nil && s.hold.State == "Canceled":
-					s.message = s.hold.Outcome
+					*message = s.hold.Outcome
 				case outcome != "Task finished":
-					s.message = outcome
+					*message = outcome
 				default:
-					s.message = "Run completed"
+					*message = "Run completed"
 				}
 				return outcome
 			}
@@ -146,11 +155,11 @@ func (s *toolState) startDNS() {
 	s.job = 4
 	host, e := probe.Host(s.dnsHost)
 	if e != nil {
-		s.message = e.Error()
+		s.dnsMessage = e.Error()
 		return
 	}
 	if net.ParseIP(host) != nil {
-		s.message = "DNS requires a hostname"
+		s.dnsMessage = "DNS requires a hostname"
 		return
 	}
 	servers := []string{}
@@ -162,7 +171,7 @@ func (s *toolState) startDNS() {
 		for _, raw := range strings.Split(s.resolvers, ",") {
 			server, e := probe.Resolver(raw)
 			if e != nil || server == "" {
-				s.message = "Use up to two comma-separated DNS endpoints"
+				s.dnsMessage = "Use up to two comma-separated DNS endpoints"
 				return
 			}
 			if !seen[server] {
@@ -172,11 +181,11 @@ func (s *toolState) startDNS() {
 		}
 	}
 	if len(seen) > 2 {
-		s.message = "Use up to two additional resolvers"
+		s.dnsMessage = "Use up to two additional resolvers"
 		return
 	}
 	if len(servers) == 0 {
-		s.message = "Enter at least one explicit DNS endpoint"
+		s.dnsMessage = "Enter at least one explicit DNS endpoint"
 		return
 	}
 	kinds := []string{"A", "AAAA", "CNAME"}
@@ -185,15 +194,15 @@ func (s *toolState) startDNS() {
 	}
 	repeat, sec := s.dnsRepeat, s.dnsSEC
 	if repeat && (len(servers) != 1 || servers[0] == "" || len(kinds) != 1) {
-		s.message = "Cache observation requires one explicit resolver and one record type"
+		s.dnsMessage = "Cache observation requires one explicit resolver and one record type"
 		return
 	}
 	if sec && len(seen) == 0 {
-		s.message = "DNSSEC evidence requires an explicit resolver"
+		s.dnsMessage = "DNSSEC evidence requires an explicit resolver"
 		return
 	}
 	if sec && repeat {
-		s.message = "Run DNSSEC validation separately from cache observation"
+		s.dnsMessage = "Run DNSSEC validation separately from cache observation"
 		return
 	}
 	s.records = nil
@@ -243,6 +252,9 @@ func (a *workspace) connectivity(c *ui.Context) {
 	locked := a.anyBusy() || a.closing
 	reader := &a.readers[3]
 	ui.Scroll(c.Key("probe-scroll")).TrackScroll(&reader.scroll).Grow(1).Padding(22).Gap(16).Children(func() {
+		host, port, mode, family := s.host, s.port, s.mode, s.family
+		count, seconds, echo := s.count, s.holdSeconds, s.holdEcho
+		submitted := false
 		ui.Column(c).Background(t.Surface).Radius(10).Border(1, t.Border).Padding(14).Gap(10).Children(func() {
 			ui.Row(c).Gap(10).Children(func() {
 				if ui.Segmented(c.Key("kind"), &s.mode, a.tr("TCP Ping"), a.tr("ICMP Ping"), a.tr("TCP Hold")).Label(a.tr("Probe type")).Disabled(locked).Changed() {
@@ -263,6 +275,7 @@ func (a *workspace) connectivity(c *ui.Context) {
 						s.stop()
 					}
 				} else if ui.PrimaryButton(c, a.tr("Start probe")).Disabled(locked || !s.canStartProbe()).Clicked() || submit && !locked && s.canStartProbe() {
+					submitted = true
 					s.startProbe()
 				}
 			})
@@ -314,11 +327,30 @@ func (a *workspace) connectivity(c *ui.Context) {
 			if s.job == 3 && s.busy {
 				ui.Text(c, a.tr(map[bool]string{true: "Canceling…", false: "Collecting samples…"}[s.canceling])).FontSize(12).TextColor(t.Accent)
 			}
-			if s.message != "" && s.job == 3 {
+			if !s.busy && (host != s.host || port != s.port || mode != s.mode || family != s.family || count != s.count || seconds != s.holdSeconds || echo != s.holdEcho) {
+				s.probeInputsChanged(submitted)
+			}
+			if s.message != "" {
 				ui.Text(c, a.tr(s.message)).FontSize(12).TextColor(t.TextMuted)
 			}
 		})
-		if s.mode == 2 {
+		running := s.busy && s.job == 3
+		if s.hold != nil || len(s.samples) > 0 {
+			title := a.tr("TCP connection observation")
+			if s.hold == nil {
+				target := s.config.Host
+				if s.config.Kind == probe.TCP && s.config.Port > 0 {
+					target = net.JoinHostPort(target, strconv.Itoa(s.config.Port))
+				}
+				title = fmt.Sprintf(a.tr("%s · %s"), s.config.Kind, target)
+			}
+			if a.resultHeading(c, 3, title, s.probeEdited, running, nil) {
+				s.samples, s.hold, s.config = nil, nil, probe.Config{}
+				s.selectedSample, s.message, s.probeEdited = 0, "", false
+				return
+			}
+		}
+		if s.hold != nil || s.mode == 2 && len(s.samples) == 0 {
 			a.holdView(c)
 			return
 		}
@@ -329,15 +361,7 @@ func (a *workspace) connectivity(c *ui.Context) {
 			})
 			return
 		}
-		reader.mark(ui.Row(c)).Children(func() {
-			target := s.config.Host
-			if s.config.Kind == probe.TCP && s.config.Port > 0 {
-				target = net.JoinHostPort(target, strconv.Itoa(s.config.Port))
-			}
-			ui.Textf(c, a.tr("%s · %s"), s.config.Kind, target).FontSize(16).Bold()
-			ui.Spacer(c)
-			ui.Textf(c, a.tr("%d observations"), len(s.samples)).FontSize(11).TextColor(t.TextMuted)
-		})
+		ui.Textf(c, a.tr("%d observations"), len(s.samples)).FontSize(11).TextColor(t.TextMuted)
 		a.latencyChart(c, s.samples, s.config.Count)
 		for _, family := range []probe.Family{probe.V4, probe.V6, probe.Auto} {
 			group := []probe.Sample{}
@@ -561,6 +585,9 @@ func (a *workspace) dnsView(c *ui.Context) {
 	locked := a.anyBusy() || a.closing
 	reader := &a.readers[4]
 	ui.Scroll(c.Key("dns-scroll")).TrackScroll(&reader.scroll).Grow(1).Padding(22).Gap(16).Children(func() {
+		host, resolvers, kind := s.dnsHost, s.resolvers, s.recordType
+		explicit, sec, repeat := s.dnsExplicitOnly, s.dnsSEC, s.dnsRepeat
+		submitted := false
 		ui.Column(c).Background(t.Surface).Border(1, t.Border).Radius(10).Padding(14).Gap(10).Children(func() {
 			ui.Text(c, a.tr("HOSTNAME")).FontSize(11).Bold().TextColor(t.TextMuted)
 			ui.Row(c).Gap(8).Children(func() {
@@ -570,10 +597,15 @@ func (a *workspace) dnsView(c *ui.Context) {
 						s.stop()
 					}
 				} else if ui.PrimaryButton(c, a.tr("Run lookup")).Disabled(locked).Clicked() || submit && !locked {
+					submitted = true
 					s.startDNS()
 				}
 			})
-			ui.Text(c, a.tr("ADDITIONAL RESOLVERS (optional)")).FontSize(11).Bold().TextColor(t.TextMuted)
+			resolverLabel := "ADDITIONAL RESOLVERS (optional)"
+			if s.dnsExplicitOnly || s.dnsSEC || s.dnsRepeat {
+				resolverLabel = "EXPLICIT RESOLVER (required)"
+			}
+			ui.Text(c, a.tr(resolverLabel)).FontSize(11).Bold().TextColor(t.TextMuted)
 			ui.TextInput(c.Key("resolvers"), &s.resolvers).Label(a.tr("DNS resolvers")).Placeholder("1.1.1.1, https://dns.example/dns-query").MaxLength(1025).Disabled(locked)
 			ui.Checkbox(c.Key("dns-explicit-only"), &s.dnsExplicitOnly, a.tr("Skip system DNS lookup")).Disabled(locked)
 			ui.Checkbox(c.Key("dnssec"), &s.dnsSEC, a.tr("Request DNSSEC evidence (DO)")).Disabled(locked)
@@ -587,15 +619,25 @@ func (a *workspace) dnsView(c *ui.Context) {
 			if s.busy && s.job == 4 {
 				ui.Text(c, a.tr(map[bool]string{true: "Canceling…", false: "Querying resolvers…"}[s.canceling])).FontSize(12).TextColor(t.Accent)
 			}
-			if s.message != "" && s.job == 4 {
-				ui.Text(c, a.tr(s.message)).FontSize(12).TextColor(t.TextMuted)
+			if !s.busy && (host != s.dnsHost || resolvers != s.resolvers || kind != s.recordType || explicit != s.dnsExplicitOnly || sec != s.dnsSEC || repeat != s.dnsRepeat) {
+				s.dnsInputsChanged(submitted)
+			}
+			if s.dnsMessage != "" {
+				ui.Text(c, a.tr(s.dnsMessage)).FontSize(12).TextColor(t.TextMuted)
+			} else if s.dnsSEC && s.dnsRepeat {
+				ui.Text(c, a.tr("Run DNSSEC validation separately from cache observation")).FontSize(12).TextColor(t.Warning)
+			} else if s.dnsRepeat && (!s.dnsExplicitOnly || s.recordType == 0) {
+				ui.Text(c, a.tr("Cache observation requires one explicit resolver and one record type")).FontSize(12).TextColor(t.Warning)
 			}
 		})
 		if len(s.records) == 0 {
 			ui.Text(c, a.tr("No DNS results yet")).TextColor(t.TextMuted)
 			return
 		}
-		reader.mark(ui.Text(c, s.query)).FontSize(17).Bold()
+		if a.resultHeading(c, 4, s.query, s.dnsEdited, s.busy && s.job == 4, nil) {
+			s.records, s.query, s.dnsMessage, s.dnsEdited = nil, "", "", false
+			return
+		}
 		for _, kind := range []string{"A", "AAAA"} {
 			var explicit []probe.DNSResult
 			for _, r := range s.records {

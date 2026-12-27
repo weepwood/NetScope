@@ -46,6 +46,9 @@ func (a *workspace) applyPreferences() {
 func (a *workspace) applyPreferenceChanges(previous *journal.Preferences) {
 	a.library.historyDisabled = !a.prefs.SaveHistory
 	if previous == nil || previous.ProbeCount != a.prefs.ProbeCount {
+		if a.tools.count != a.prefs.ProbeCount && a.tools.mode != 2 {
+			a.tools.probeInputsChanged(false)
+		}
 		a.tools.count = a.prefs.ProbeCount
 	}
 	if previous == nil || previous.Deadline != a.prefs.Deadline {

@@ -33,6 +33,20 @@ func (v *advancedResult) inputsChanged() {
 	v.message, v.invalid = "", false
 }
 
+func (s *toolState) probeInputsChanged(submitted bool) {
+	s.probeEdited = len(s.samples) > 0 || s.hold != nil
+	if !submitted {
+		s.message = ""
+	}
+}
+
+func (s *toolState) dnsInputsChanged(submitted bool) {
+	s.dnsEdited = len(s.records) > 0
+	if !submitted {
+		s.dnsMessage = ""
+	}
+}
+
 func (a *workspace) protocolGuide(c *ui.Context, page int, f *advancedForm, invalid bool) {
 	title, body := "HTTP exchange", "Compare phase durations, connection reuse and the returned status. A response can still indicate an application error."
 	switch page {

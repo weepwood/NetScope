@@ -2,10 +2,12 @@ package main
 
 func init() {
 	for k, v := range map[string]string{
-		"PROXY (required)":             "代理地址（必填）",
-		"PROXY (optional)":             "代理地址（可选）",
-		"Offer only HTTP/1.1 via ALPN": "ALPN 仅提供 HTTP/1.1",
-		"HTTP exchange":                "请求与响应",
+		"Run DNSSEC validation separately from cache observation": "DNSSEC 校验和缓存观测需要分别进行。",
+		"EXPLICIT RESOLVER (required)":                            "指定解析器（必填）",
+		"PROXY (required)":                                        "代理地址（必填）",
+		"PROXY (optional)":                                        "代理地址（可选）",
+		"Offer only HTTP/1.1 via ALPN":                            "ALPN 仅提供 HTTP/1.1",
+		"HTTP exchange":                                           "请求与响应",
 		"Compare phase durations, connection reuse and the returned status. A response can still indicate an application error.": "查看各阶段耗时、连接是否复用及响应状态码。已收到响应时，服务也可能返回错误。",
 		"Handshake and certificate": "握手与证书",
 		"Review the negotiated protocol, verification result and certificate validity. No web page is downloaded.": "查看协商协议、校验结果和证书有效期。此处只检查握手，不下载网页。",

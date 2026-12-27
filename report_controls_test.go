@@ -7,6 +7,66 @@ import (
 	"netscope/internal/journal"
 )
 
+func TestToolMessagesAndReportsStayWithTheirPage(t *testing.T) {
+	a := workspaceWithResults()
+	s := &a.tools
+	s.host, s.port, s.dnsHost = "fixture.test", "443", "fixture.test"
+	s.message, s.dnsMessage, s.job = "Run completed", "Task canceled", 4
+	a.navigate(3)
+	tt := ui.NewTester(a.view, 800, 560)
+	click := func(key string) {
+		t.Helper()
+		if err := tt.Click(key); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	if !tt.HasText("Run completed") || tt.HasText("Task canceled") {
+		t.Fatal(tt.Texts())
+	}
+	click("Probe host")
+	tt.Type("x")
+	tt.Frame()
+	if !s.probeEdited || s.dnsEdited || s.dnsMessage != "Task canceled" || !tt.HasText(earlierReport) || s.message != "" {
+		t.Fatal(tt.Texts())
+	}
+	click("Jump to results")
+	click("Close report")
+	if s.samples != nil || s.query == "" || s.host == "fixture.test" || a.anyBusy() {
+		t.Fatal("closing probe erased DNS or changed input")
+	}
+	a.navigate(4)
+	tt.Frame()
+	if !tt.HasText("Task canceled") || tt.HasText(earlierReport) {
+		t.Fatal(tt.Texts())
+	}
+	click("Skip system DNS lookup")
+	if !s.dnsEdited || s.dnsMessage != "" || !tt.HasText("EXPLICIT RESOLVER (required)") {
+		t.Fatal(tt.Texts())
+	}
+	click("Run lookup")
+	if a.anyBusy() || !tt.HasText("Enter at least one explicit DNS endpoint") || !tt.HasText(earlierReport) {
+		t.Fatal("validation removed previous result", tt.Texts())
+	}
+	click("Jump to results")
+	click("Close report")
+	if s.query != "" || len(s.records) > 0 || !s.dnsExplicitOnly || a.anyBusy() {
+		t.Fatal("close must not change input or start work")
+	}
+}
+
+func TestToolEditsFromQuickNavigation(t *testing.T) {
+	a := workspaceWithResults()
+	target := safeTarget("https://another.test")
+	for _, page := range []int{3, 4, 6} {
+		a.setDirectTarget(target, page, 1)
+	}
+	if !a.tools.probeEdited || !a.tools.dnsEdited || !a.advanced.results[1].edited || a.anyBusy() ||
+		a.tools.query != "fixture.test" || a.tools.config.Host != "fixture.test" {
+		t.Fatal("input reuse changed a report or failed to mark it")
+	}
+}
+
 func TestProtocolResultDraftAndClose(t *testing.T) {
 	for page := 5; page <= 9; page++ {
 		a := workspaceWithResults()
