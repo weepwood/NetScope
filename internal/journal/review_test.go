@@ -2,6 +2,7 @@ package journal
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -9,7 +10,7 @@ import (
 
 func TestReviewRejectsReplacedRowsWithSameCount(t *testing.T) {
 	for _, client := range []string{"local", "other"} {
-		for _, operation := range []string{"clear", "retention", "restore"} {
+		for _, operation := range []string{"clear", "retention", "restore", "export"} {
 			t.Run(client+"-"+operation, func(t *testing.T) {
 				s := openTest(t)
 				writer := s
@@ -49,6 +50,12 @@ func TestReviewRejectsReplacedRowsWithSameCount(t *testing.T) {
 					t.Fatal(err)
 				}
 				switch operation {
+				case "export":
+					var path string
+					path, err = s.ExportHistory(ctx, "json", page.ExportFilter(ExportAll))
+					if path != "" {
+						t.Fatal("export published a row that replaced the reviewed one")
+					}
 				case "clear":
 					err = s.ClearReviewed(ctx, page.ClearReview)
 				case "retention":
@@ -73,5 +80,36 @@ func TestReviewRejectsReplacedRowsWithSameCount(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestExportReviewDoesNotRefillADeletedRowFromOlderHistory(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	for range 11 {
+		rows := make([]Record, 100)
+		for i := range rows {
+			rows[i] = sample("HTTP", "https://sample.test", "OK")
+		}
+		if _, err := s.Insert(ctx, rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := s.History(ctx, Filter{State: "OK"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("DELETE FROM records WHERE id = ?", page.Records[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []ExportScope{ExportLatest, ExportPage, ExportAll} {
+		f := page.ExportFilter(scope)
+		if path, err := s.ExportHistory(ctx, "csv", f); !errors.Is(err, ErrHistoryChanged) || path != "" {
+			t.Errorf("scope %d substituted an older row: %s, %v", scope, path, err)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(s.Dir, "exports"))
+	if err != nil || len(entries) != 0 {
+		t.Fatal("stale selection left files on disk", len(entries), err)
 	}
 }

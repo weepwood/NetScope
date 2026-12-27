@@ -148,7 +148,7 @@ func TestExportSelectionCannotPublishStaleOrEmptyData(t *testing.T) {
 	if path, err := s.ExportHistory(canceled, "csv", f); !errors.Is(err, context.Canceled) || path != "" {
 		t.Fatal(path, err)
 	}
-	for _, bad := range []Filter{page.ExportFilter(99), {ThroughID: 1, Limit: MaxRecords + 1}, {Limit: 1}} {
+	for _, bad := range []ExportSelection{page.ExportFilter(99), {Filter: Filter{ThroughID: 1, Limit: MaxRecords + 1}}, {Filter: Filter{Limit: 1}}, {Filter: f.Filter}} {
 		if path, err := s.ExportHistory(ctx, "json", bad); err == nil || path != "" {
 			t.Fatal(path, err)
 		}

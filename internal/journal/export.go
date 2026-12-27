@@ -2,6 +2,7 @@ package journal
 
 import (
 	"context"
+	"database/sql"
 	"encoding/csv"
 	"errors"
 	"fmt"
@@ -117,19 +118,26 @@ func (s *Store) Export(format string, records []Record) (string, error) {
 	})
 }
 
-// ExportHistory writes a bounded selection from a single SQLite cursor. Do
-// not publish the file if the selection shrank after the user reviewed it.
-func (s *Store) ExportHistory(ctx context.Context, format string, f Filter) (string, error) {
-	if f.Limit < 1 || f.Limit > MaxRecords || f.ThroughID <= 0 {
+// ExportHistory checks and streams the reviewed range in one read transaction.
+func (s *Store) ExportHistory(ctx context.Context, format string, f ExportSelection) (string, error) {
+	if f.Limit < 1 || f.Limit > MaxRecords || f.ThroughID <= 0 || f.ThroughID > f.lastID {
 		return "", errors.New("invalid history export range")
 	}
 	return s.exportFile(ctx, format, func(w io.Writer) error {
-		rows, err := selectRecords(ctx, s.db, f, f.Limit)
+		tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err := f.check(ctx, tx); err != nil {
+			return err
+		}
+		rows, err := selectRecords(ctx, tx, f.Filter, f.Limit)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
-		return encodeRecords(w, format, func(emit func(*Record) error) error {
+		err = encodeRecords(w, format, func(emit func(*Record) error) error {
 			count := 0
 			for rows.Next() {
 				if err := ctx.Err(); err != nil {
@@ -152,5 +160,9 @@ func (s *Store) ExportHistory(ctx context.Context, format string, f Filter) (str
 			}
 			return nil
 		})
+		if err != nil {
+			return err
+		}
+		return tx.Commit()
 	})
 }

@@ -11,6 +11,7 @@ const LatestLimit = 1000
 // read transaction. ThroughID prevents later inserts from shifting a selection.
 type HistoryPage struct {
 	ClearReview
+	lastID                                     int64
 	Filter                                     Filter
 	Records                                    []Record
 	HasNext                                    bool
@@ -87,14 +88,14 @@ func (s *Store) History(ctx context.Context, filter Filter) (HistoryPage, error)
 	// The summary describes all matches, independent of the page cursor.
 	filter.BeforeID = 0
 	where, args := filter.where()
-	err = tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM records),
+	err = tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM records), coalesce((SELECT max(id) FROM records),0),
 		coalesce(max(id),0), count(*),
 		count(*) FILTER (WHERE state='OK'),
 		count(*) FILTER (WHERE state='Failed'),
 		count(*) FILTER (WHERE state='Partial'),
 		count(*) FILTER (WHERE state='Canceled'),
 		count(*) FILTER (WHERE state='Unavailable'), `+revisionColumns+`
-		FROM records`+where, args...).Scan(&p.Total, &p.Filter.ThroughID, &p.Matched,
+		FROM records`+where, args...).Scan(&p.Total, &p.lastID, &p.Filter.ThroughID, &p.Matched,
 		&p.OK, &p.Failed, &p.Partial, &p.Canceled, &p.Unavailable, &p.revision.local, &p.revision.external)
 	if err != nil {
 		return HistoryPage{}, err
@@ -121,9 +122,17 @@ const (
 	ExportAll
 )
 
+// ExportSelection ties a range to the read that produced the preview.
+// lastID includes rows outside the active filters.
+type ExportSelection struct {
+	Filter
+	lastID   int64
+	revision dataRevision
+}
+
 // ExportFilter returns the exact range and expected number of rows. The
 // default remains the latest 1000 matches. A larger export requires opt-in.
-func (p HistoryPage) ExportFilter(scope ExportScope) Filter {
+func (p HistoryPage) ExportFilter(scope ExportScope) ExportSelection {
 	f := p.Filter
 	switch scope {
 	case ExportLatest:
@@ -135,7 +144,23 @@ func (p HistoryPage) ExportFilter(scope ExportScope) Filter {
 		f.BeforeID = 0
 		f.Limit = p.Matched
 	default:
-		return Filter{}
+		return ExportSelection{}
 	}
-	return f
+	return ExportSelection{Filter: f, lastID: p.lastID, revision: p.revision}
+}
+
+func (s ExportSelection) check(ctx context.Context, tx *sql.Tx) error {
+	var current dataRevision
+	var appended int64
+	err := tx.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM records WHERE id>?), "+revisionColumns, s.lastID).
+		Scan(&appended, &current.local, &current.external)
+	if err != nil {
+		return err
+	}
+	// Pure local appends cannot affect a range anchored to ThroughID. Any
+	// other write could replace a reviewed row or backfill its position.
+	if current.external != s.revision.external || current.local-s.revision.local != appended {
+		return ErrHistoryChanged
+	}
+	return nil
 }
