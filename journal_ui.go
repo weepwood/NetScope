@@ -37,6 +37,10 @@ type libraryState struct {
 	trendRange, trendIndex         int
 	trendWindow                    chartWindow
 	historyState
+	// A completed export is independent of the current filters and page.
+	exportPath                     string
+	exportCount                    int
+	summaryReceipt                 bool
 	retentionChoice, days          int
 	name, target, interval, slow   string
 	kind                           int
@@ -470,6 +474,9 @@ func (l *libraryState) recordProtocol(page int, r protocol.Report) {
 func (a *workspace) monitorView(c *ui.Context) {
 	l := &a.library
 	t := c.Theme()
+	if l.store != nil && (l.monitorNotice != "" || l.problem != "") {
+		a.monitorFeedback(c)
+	}
 	scroll := ui.Scroll(c.Key("monitor-scroll")).TrackScroll(&l.monitorScroll)
 	show := func(item ui.Element, key string) {
 		if l.monitorJump == key {
@@ -631,7 +638,27 @@ func (a *workspace) monitorView(c *ui.Context) {
 			})
 			ui.Text(c, a.tr("30–3600 s · HTTP GET headers, 200–399 accepted · no query, proxy or credentials. Task URL is saved locally.")).FontSize(11).TextColor(t.TextMuted)
 		})
-		a.libraryMessages(c)
+	})
+}
+
+func (a *workspace) monitorFeedback(c *ui.Context) {
+	l, t := &a.library, c.Theme()
+	ui.Row(c.Key("monitor-feedback")).Gap(10).AlignItems(ui.Center).Padding(8, pageInset).Background(t.Surface).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+			if l.monitorNotice != "" {
+				ui.Text(c, a.tr(l.monitorNotice)).FontSize(12).Bold()
+			}
+			if l.problem != "" {
+				ui.Text(c, a.tr("Local storage")+" · "+a.tr(l.problem)).FontSize(11).SingleLine().TextColor(t.Danger).Tooltip(l.problem)
+			}
+		})
+		if l.problem != "" && ui.Button(c, a.tr("Open settings")).Clicked() {
+			a.navigate(14)
+			a.settings.jumpToBackup = true
+		}
+		if l.monitorNotice != "" && ui.Button(c, a.tr("Dismiss notice")).Clicked() {
+			l.monitorNotice = ""
+		}
 	})
 }
 func boolInt(v bool) int {
@@ -806,12 +833,8 @@ func (a *workspace) monitorTrend(c *ui.Context) {
 func (a *workspace) libraryMessages(c *ui.Context) {
 	t := c.Theme()
 	l := &a.library
-	notice := l.notice
-	if a.page == 10 {
-		notice = l.monitorNotice
-	}
-	if notice != "" {
-		ui.Text(c, a.tr(notice)).FontSize(12).TextColor(t.TextMuted)
+	if l.notice != "" {
+		ui.Text(c, a.tr(l.notice)).FontSize(12).TextColor(t.TextMuted)
 	}
 	if l.problem != "" {
 		ui.Text(c, a.tr("Local storage")+" · "+l.problem).FontSize(12).Bold().TextColor(t.Danger)
@@ -822,7 +845,7 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 	t := c.Theme()
 	a.historyControls(c)
 	ui.Scroll(c.Key("persistent-history")).TrackScroll(&l.scroll).Grow(1).MinHeight(0).Padding(12, pageInset, pageInset, pageInset).Gap(10).Children(func() {
-		if l.exportPath != "" {
+		if l.exportPath != "" && a.storage.kind != "export" {
 			a.exportReceipt(c)
 		}
 		a.libraryMessages(c)

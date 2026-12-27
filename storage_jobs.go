@@ -98,7 +98,6 @@ func (a *workspace) startExport(format string) {
 		return storageResult{path: path, count: f.Limit, summary: f.SummaryOnly, err: e}
 	}) {
 		l.exportOpen = false
-		l.exportPath = ""
 		l.notice = "Exporting history…"
 	}
 }
@@ -132,8 +131,8 @@ func (a *workspace) collectStorage() bool {
 				a.library.exportCount = r.count
 				a.library.summaryReceipt = r.summary
 				a.library.notice = ""
-				a.library.scroll.Y = 0
 			}
+			a.library.scroll.Y = 0
 			return true
 		}
 		s := &a.settings

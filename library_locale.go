@@ -2,6 +2,8 @@ package main
 
 func init() {
 	for key, value := range map[string]string{
+		"Dismiss notice": "收起提示",
+		"Dismiss export": "收起导出结果",
 		"Settings could not be saved. Your changes are still here.": "未能保存设置。修改已保留，可重试或放弃。",
 		"Go to backups":   "前往备份",
 		"Unsaved changes": "尚未应用",

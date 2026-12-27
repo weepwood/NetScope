@@ -52,6 +52,35 @@ func historyFixture(t *testing.T, n int) *workspace {
 	return a
 }
 
+func TestExportReceiptSurvivesFilterChanges(t *testing.T) {
+	a := historyFixture(t, 4)
+	l := &a.library
+	l.exportOpen, l.exportSummary = true, true
+	a.startExport("csv")
+	waitStorage(t, a)
+	path := l.exportPath
+	if path == "" || !l.summaryReceipt || l.exportCount != 4 {
+		t.Fatal("missing receipt", l.notice)
+	}
+	l.resetFilters()
+	waitDB(t, a)
+	a.showMonitorHistory(journal.Task{ID: 3, Name: "Example"})
+	waitDB(t, a)
+	if l.exportPath != path || !l.summaryReceipt || l.exportCount != 4 {
+		t.Fatal("filter discarded completed export")
+	}
+	tt := ui.NewTester(a.view, 800, 560)
+	if err := tt.Click("Dismiss export"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	if l.exportPath != "" || l.summaryReceipt || l.exportCount != 0 {
+		t.Fatal("dismiss did not clear receipt")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("dismissing receipt changed the file", err)
+	}
+}
+
 func TestHistoryToolbarAndExportPage(t *testing.T) {
 	a := historyFixture(t, 115)
 	l := &a.library

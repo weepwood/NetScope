@@ -15,7 +15,6 @@ type historyState struct {
 	scroll                                ui.ScrollState
 	retentionOpen                         bool
 	retentionImpact                       journal.RetentionImpact
-	exportCount                           int
 	history                               journal.HistoryPage
 	search, appliedSearch                 string
 	filterKind, filterState, filterPeriod int
@@ -26,9 +25,8 @@ type historyState struct {
 	cursors                               []int64
 	selectedRecord                        int64
 	exportOpen                            bool
-	exportSummary, summaryReceipt         bool
+	exportSummary                         bool
 	exportFormat, exportScope             int
-	exportPath                            string
 }
 
 func (h *historyState) filter() journal.Filter {

@@ -209,8 +209,10 @@ func (a *workspace) exportReceipt(c *ui.Context) {
 		if ui.Button(c, a.tr("Copy file path")).Clicked() {
 			a.copyText(c, l.exportPath)
 		}
-		if ui.Button(c, a.tr("Dismiss")).Clicked() {
+		if ui.Button(c, a.tr("Dismiss export")).Clicked() {
 			l.exportPath = ""
+			l.exportCount = 0
+			l.summaryReceipt = false
 		}
 	})
 }

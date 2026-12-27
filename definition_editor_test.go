@@ -163,4 +163,7 @@ func TestMonitorBrowseAndJump(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 	captureAdvanced(t, tt, "p14-monitor-trend-en")
+	if err := tt.Click("Dismiss notice"); err != nil || l.monitorNotice != "" {
+		t.Fatal(err, l.monitorNotice)
+	}
 }

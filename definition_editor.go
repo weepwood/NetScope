@@ -138,6 +138,11 @@ func (l *libraryState) reloadTasks() {
 			l.fail(err)
 		} else {
 			l.tasks = v.([]journal.Task)
+			for _, task := range l.tasks {
+				if l.filterTask == task.ID {
+					l.filterTaskName = task.Name
+				}
+			}
 		}
 		l.ensureTaskSelection()
 		l.dirty = true
