@@ -2,6 +2,14 @@ package main
 
 func init() {
 	for k, v := range map[string]string{
+		"Copy version":           "复制版本信息",
+		"Local data and privacy": "本地数据与隐私",
+		"History, saved sessions and settings stay on this device. Local data, backups and exports are unencrypted.": "历史记录、会话和设置保存在本机。本地数据库、备份和导出文件均未加密。",
+		"No telemetry. Running a tool or enabling a monitor can send requests to the selected service.":              "应用不收集遥测数据。运行工具或启用监控后，可能会向所选服务发送请求。",
+		"Privacy settings":     "隐私设置",
+		"Reading a diagnostic": "如何理解诊断结果",
+		"Connection diagnostics check DNS, TCP, TLS for HTTPS, and response headers within 15 seconds. A response can still contain an HTTP error.": "连接诊断的总时限为 15 秒，涵盖 DNS、TCP、HTTPS 的 TLS 握手及响应头。即使收到响应，服务也可能返回 HTTP 错误。",
+		"View shortcuts":                     "查看快捷键",
 		"Go to local lab":                    "前往本地实验",
 		"Back to transfers":                  "返回传输设置",
 		"Close local report":                 "关闭实验报告",

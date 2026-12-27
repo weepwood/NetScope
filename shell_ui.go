@@ -25,7 +25,7 @@ func (a *workspace) sidebar(c *ui.Context) {
 				ui.Text(c, "NetScope").FontSize(19).Bold().SingleLine()
 				subtitle := a.tr("Network diagnostics")
 				if short {
-					subtitle = "v" + appVersion + " · " + a.tr("LOCAL ONLY")
+					subtitle = "v" + appVersion + " · " + a.tr("LOCAL DATA")
 				}
 				ui.Text(c, subtitle).FontSize(10).TextColor(t.TextMuted).SingleLine()
 			})
@@ -83,7 +83,7 @@ func (a *workspace) sidebar(c *ui.Context) {
 		ui.Divider(c)
 		ui.Row(c).Padding(4, 2).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Box(c).Size(6, 6).Radius(3).Background(t.Success)
-			ui.Text(c, a.tr("LOCAL ONLY")).FontSize(10).Bold().TextColor(t.TextMuted)
+			ui.Text(c, a.tr("LOCAL DATA")).FontSize(10).Bold().TextColor(t.TextMuted)
 			ui.Spacer(c)
 			ui.Text(c, "v"+appVersion).FontSize(10).TextColor(t.TextMuted)
 		})
