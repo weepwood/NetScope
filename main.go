@@ -32,6 +32,8 @@ type workspace struct {
 	prefs            journal.Preferences
 	closing          bool
 	nativePulse      bool
+	pulseWake        chan struct{}
+	pulseDue         time.Time
 	settings         settingsState
 	storage          storageJob
 	commands         commandState
@@ -162,6 +164,9 @@ func (a *workspace) view(c *ui.Context) {
 	a.commandView(c)
 	a.shortcutGuide(c)
 	a.definitionDialog(c)
+	if a.nativePulse {
+		a.wakeForWork(time.Now())
+	}
 }
 func (a *workspace) diagnostics(c *ui.Context) {
 	t := c.Theme()

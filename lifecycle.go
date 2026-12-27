@@ -76,31 +76,98 @@ func (a *workspace) service(now time.Time) bool {
 			changed = true
 		}
 	}
-	return changed || wasBusy || a.anyBusy() || l.db != nil && l.db.Pending() > 0
+	return changed || wasBusy || a.anyBusy()
 }
+
+const (
+	activePoll = 250 * time.Millisecond
+	dataPoll   = 75 * time.Millisecond
+	idlePoll   = 30 * time.Second
+)
+
+// Idle windows only need scheduled work and an occasional clock check.
+// No UI timer is necessary for hourly maintenance or minimized windows.
+func (a *workspace) serviceDelay(now time.Time) time.Duration {
+	l := &a.library
+	if l.db.Pending() > 0 {
+		return dataPoll
+	}
+	if a.anyBusy() || a.settings.fileResult != nil {
+		return activePoll
+	}
+	if l.store == nil {
+		return idlePoll
+	}
+	delay := min(idlePoll, l.nextPrune.Sub(now))
+	if l.dirty && !l.refreshPending && (a.page == 1 || a.page == 10) {
+		delay = min(delay, l.nextRefresh.Sub(now))
+	}
+	if l.scheduler.EnabledCount() > 0 {
+		for _, task := range l.tasks {
+			if due, ok := l.scheduler.Next(task.ID); ok {
+				delay = min(delay, due.Sub(now))
+			}
+		}
+	}
+	return max(20*time.Millisecond, delay)
+}
+
+// Native actions originate in view(). Shorten a previously scheduled idle
+// wait without queueing one service call per frame. Both fields belong to
+// the UI thread; the timer goroutine only owns the captured channel.
+func (a *workspace) wakeForWork(now time.Time) {
+	if a.closing || a.pulseWake == nil || !now.Before(a.pulseDue) {
+		return
+	}
+	when := now.Add(a.serviceDelay(now))
+	if !when.Before(a.pulseDue.Add(-time.Millisecond)) {
+		return
+	}
+	select {
+	case a.pulseWake <- struct{}{}:
+	default:
+	}
+}
+
 func (a *workspace) startPulse(w *mygo.Window) func() {
 	done := make(chan struct{})
+	wake := make(chan struct{}, 1)
+	a.pulseWake = wake
 	var once sync.Once
 	go func() {
-		timer := time.NewTicker(250 * time.Millisecond)
+		timer := time.NewTimer(0)
 		defer timer.Stop()
 		for {
 			select {
 			case <-done:
 				return
+			case <-wake:
 			case <-timer.C:
-				// RunOnMain is synchronous in MyGo v0.11.1.
-				mygo.RunOnMain(func() {
-					select {
-					case <-done:
-						return
-					default:
-					}
-					if !a.closing && a.service(time.Now()) {
-						w.Invalidate()
-					}
-				})
 			}
+			// RunOnMain is synchronous. A dropped callback after quit
+			// leaves delay at zero, so the timer cannot outlive the app.
+			var delay time.Duration
+			mygo.RunOnMain(func() {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				if a.closing {
+					return
+				}
+				changed := a.service(time.Now())
+				now := time.Now()
+				delay = a.serviceDelay(now)
+				a.pulseDue = now.Add(delay)
+				if changed {
+					w.Invalidate()
+				}
+			})
+			if delay <= 0 {
+				return
+			}
+			timer.Reset(delay)
 		}
 	}()
 	return func() { once.Do(func() { close(done) }) }
