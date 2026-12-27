@@ -23,7 +23,7 @@ func TestPacedRouteSeriesBudget(t *testing.T) {
 	}
 }
 func TestPacedRouteSeriesRealCancellation(t *testing.T) {
-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		t.Skip("platform adapter unavailable")
 	}
 	ctx, cancel := context.WithCancel(context.Background())

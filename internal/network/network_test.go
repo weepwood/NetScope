@@ -37,7 +37,7 @@ func TestRouteValidation(t *testing.T) {
 	}
 }
 func TestRealLoopbackRoutes(t *testing.T) {
-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		t.Skip("adapter not implemented")
 	}
 	for _, v := range []struct{ host, family string }{{"127.0.0.1", "IPv4"}, {"::1", "IPv6"}} {
