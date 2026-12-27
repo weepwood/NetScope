@@ -2,11 +2,13 @@ package probe
 
 import (
 	"context"
-	"golang.org/x/net/dns/dnsmessage"
+	"io"
 	"net"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 func TestDNSCNAMEConflictAndLoop(t *testing.T) {
@@ -80,15 +82,35 @@ func TestCacheObservationRejectsNonChronological(t *testing.T) {
 }
 
 func TestHoldTCPResetFault(t *testing.T) {
-	cfg := holdFixture(t, func(c net.Conn) {
-		if tcp, ok := c.(*net.TCPConn); ok {
-			tcp.SetLinger(0)
-		}
-		c.Close()
-	})
-	r := HoldTCP(context.Background(), cfg)
-	if r.State == "OK" || !r.Connected {
-		t.Fatal(r)
+	for _, tc := range []struct {
+		name          string
+		waitForClient bool
+	}{{"immediate", false}, {"after handshake", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := holdFixture(t, func(c net.Conn) {
+				if tc.waitForClient {
+					// Waiting for the local client's first frame proves Dial has returned.
+					if _, err := io.ReadFull(c, make([]byte, 16)); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+				if err := c.(*net.TCPConn).SetLinger(0); err != nil {
+					t.Error(err)
+				}
+			})
+			cfg.Echo = tc.waitForClient
+			cfg.Duration = time.Second
+			r := HoldTCP(context.Background(), cfg)
+			// An immediate loopback reset can reach the kernel before Dial returns.
+			want := "TCP read failed"
+			if !tc.waitForClient && !r.Connected {
+				want = "TCP handshake failed"
+			}
+			if !r.Attempted || r.State != "Failed" || r.Outcome != want || tc.waitForClient && (!r.Connected || r.SentBytes != 16) {
+				t.Fatal(r)
+			}
+		})
 	}
 }
 

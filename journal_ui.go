@@ -20,63 +20,70 @@ import (
 )
 
 type libraryState struct {
-	store                                    *journal.Store
-	db                                       *journalWorker
-	refreshPending, refreshAgain             bool
-	retentionPending, clearPending           bool
-	refreshGeneration                        uint64
-	taskPending                              bool
-	deletingTasks                            map[int64]bool
-	scheduler                                monitor.Scheduler
-	tasks                                    []journal.Task
-	selectedTask                             int64
-	latest                                   map[int64]journal.Record
-	series                                   []journal.Record
-	trendRange, trendIndex                   int
-	trendWindow                              chartWindow
-	records                                  []journal.Record
-	search, appliedSearch                    string
-	filterKind, filterState, retentionChoice int
-	before                                   int64
-	cursors                                  []int64
-	selectedRecord                           int64
-	hasNext                                  bool
-	count, days                              int
-	name, target, interval, slow             string
-	kind                                     int
-	confirmClear                             bool
-	confirmRetention                         int
-	confirmDelete                            int64
-	notice, problem                          string
-	dirty                                    bool
-	historyDisabled                          bool
-	nextPrune                                time.Time
-	nextRefresh                              time.Time
+	store                          *journal.Store
+	db                             *journalWorker
+	reloading                      bool
+	refreshPending, refreshAgain   bool
+	retentionPending, clearPending bool
+	refreshGeneration              uint64
+	taskPending                    bool
+	monitorScroll                  ui.ScrollState
+	monitorJump, monitorQuery      string
+	scheduler                      monitor.Scheduler
+	tasks                          []journal.Task
+	selectedTask                   int64
+	latest                         map[int64]journal.Record
+	series                         []journal.Record
+	trendRange, trendIndex         int
+	trendWindow                    chartWindow
+	historyState
+	// A completed export is independent of the current filters and page.
+	exportPath                     string
+	exportCount                    int
+	summaryReceipt                 bool
+	retentionChoice, days          int
+	name, target, interval, slow   string
+	kind                           int
+	confirmClear                   bool
+	confirmRetention               int
+	notice, problem, monitorNotice string
+	dirty                          bool
+	historyDisabled                bool
+	expiredSessionIDs              []string
+	nextPrune                      time.Time
+	nextRefresh                    time.Time
 }
 
 func dbContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), 2*time.Second)
 }
 func (a *workspace) manualBusy() bool {
-	return a.sessions.busy || a.running || a.tools.busy || a.advanced.busy || a.network.busy || a.storageBusy() || a.library.db != nil && a.library.db.WritesPending() > 0
+	return a.sessions.busy || a.running || a.tools.busy || a.advanced.busy || a.network.busy || a.storageBusy() || a.library.reloading || a.library.db.WritesPending() > 0
 }
 func (a *workspace) monitorBusy() bool { return a.library.scheduler.Active() != 0 }
 func (a *workspace) anyBusy() bool     { return a.manualBusy() || a.monitorBusy() }
-func (l *libraryState) init(s *journal.Store) {
-	oldStore := l.store
-	if l.db == nil || oldStore != s {
+func (l *libraryState) attachStore(s *journal.Store) {
+	if l.db == nil || l.store != s {
 		l.closeDB()
 		if s != nil {
 			l.db = newJournalWorker(s)
+			// The SQLite revision used by export and cleanup covers all tables.
+			// Refresh on the next history visit even after a settings, preset
+			// or session write. Rolled-back writes can also advance total_changes.
+			l.db.onWrite = func() { l.dirty = true }
 		} else {
 			l.db = nil
 		}
 	}
 	l.store = s
-
 	l.interval = "60"
 	l.slow = "1000"
 	l.dirty = true
+	l.nextPrune = time.Now().Add(time.Hour)
+}
+
+func (l *libraryState) init(s *journal.Store) {
+	l.attachStore(s)
 	if s == nil {
 		return
 	}
@@ -98,7 +105,6 @@ func (l *libraryState) init(s *journal.Store) {
 			l.retentionChoice = i
 		}
 	}
-	l.nextPrune = time.Now().Add(time.Hour)
 	if len(l.tasks) > 0 {
 		l.selectedTask = l.tasks[0].ID
 	}
@@ -117,20 +123,7 @@ type libraryInitSnapshot struct {
 }
 
 func (l *libraryState) initAsync(store *journal.Store, done func(journal.Preferences, error)) {
-	old := l.store
-	if l.db == nil || old != store {
-		l.closeDB()
-		if store != nil {
-			l.db = newJournalWorker(store)
-		} else {
-			l.db = nil
-		}
-	}
-	l.store = store
-	l.interval = "60"
-	l.slow = "1000"
-	l.dirty = true
-	l.nextPrune = time.Now().Add(time.Hour)
+	l.attachStore(store)
 	if store == nil {
 		if done != nil {
 			done(journal.DefaultPreferences(), errors.New("local database unavailable"))
@@ -204,7 +197,9 @@ func (l *libraryState) save(records []journal.Record) error {
 		return errors.New("local database worker unavailable")
 	}
 	snapshot := append([]journal.Record(nil), records...)
+	monitorWrite := false
 	for i := range snapshot {
+		monitorWrite = monitorWrite || snapshot[i].TaskID > 0
 		if snapshot[i].LatencyMS != nil {
 			v := *snapshot[i].LatencyMS
 			snapshot[i].LatencyMS = &v
@@ -215,12 +210,20 @@ func (l *libraryState) save(records []journal.Record) error {
 		l.refreshAgain = true
 	}
 	l.dirty = true
-	job := journalJob{kind: "insert records", write: true, run: func(ctx context.Context, s *journal.Store) (any, error) { return s.Insert(ctx, snapshot) }}
-	job.apply = func(_ any, e error) {
+	job := journalJob{kind: "insert records", write: true, run: func(ctx context.Context, s *journal.Store) (any, error) {
+		result, err := s.InsertWithResult(ctx, snapshot)
+		return result.Removed.SessionIDs, err
+	}}
+	job.apply = func(v any, e error) {
 		if e != nil {
+			if monitorWrite {
+				l.scheduler.PauseAll()
+				l.monitorNotice = "Monitors paused because an observation could not be saved"
+			}
 			l.fail(e)
 			return
 		}
+		l.expiredSessionIDs = append(l.expiredSessionIDs, v.([]string)...)
 		l.confirmClear = false
 		l.dirty = true
 	}
@@ -231,62 +234,9 @@ func (l *libraryState) save(records []journal.Record) error {
 	return nil
 }
 
-var kinds = []string{"", "Diagnostics", "TCP", "ICMP", "DNS", "HTTP", "TLS", "Proxy", "SSE", "WebSocket", "Monitor TCP", "Monitor HTTP", "Route Trace", "Download", "Upload", "Stability", "IP Inspector", "TCP Hold", "Network Lab"}
+var kinds = append([]string{""}, journal.ObservationKinds()...)
 var states = []string{"", "OK", "Failed", "Partial", "Canceled", "Unavailable"}
 
-func (l *libraryState) filter() journal.Filter {
-	return journal.Filter{Search: l.appliedSearch, Kind: kinds[l.filterKind], State: states[l.filterState], BeforeID: l.before, Limit: journal.PageSize + 1}
-}
-
-type libraryRefreshSnapshot struct {
-	records, series []journal.Record
-	latest          map[int64]journal.Record
-	count           int
-}
-
-func (l *libraryState) refreshSync() {
-	if l.store == nil {
-		return
-	}
-	ctx, cancel := dbContext()
-	defer cancel()
-	records, e := l.store.Query(ctx, l.filter())
-	if e != nil {
-		l.fail(e)
-		return
-	}
-	count, e := l.store.Count(ctx)
-	if e != nil {
-		l.fail(e)
-		return
-	}
-	var series []journal.Record
-	if l.selectedTask > 0 {
-		series, e = l.store.Series(ctx, l.selectedTask, 120)
-		if e != nil {
-			l.fail(e)
-			return
-		}
-	}
-	latest, e := l.store.LatestTasks(ctx)
-	if e != nil {
-		l.fail(e)
-		return
-	}
-	l.applyRefresh(libraryRefreshSnapshot{records: records, series: series, latest: latest, count: count})
-}
-func (l *libraryState) applyRefresh(v libraryRefreshSnapshot) {
-	l.latest = v.latest
-	l.count = v.count
-	l.hasNext = len(v.records) > journal.PageSize
-	if l.hasNext {
-		v.records = v.records[:journal.PageSize]
-	}
-	l.records = v.records
-	l.series = v.series
-	l.dirty = false
-	l.nextRefresh = time.Time{}
-}
 func (l *libraryState) refresh() {
 	if l.store == nil || l.db == nil {
 		return
@@ -302,30 +252,11 @@ func (l *libraryState) refresh() {
 	selected := l.selectedTask
 	l.nextRefresh = time.Now().Add(2 * time.Second)
 	job := journalJob{kind: "history snapshot", timeout: 5 * time.Second, run: func(ctx context.Context, s *journal.Store) (any, error) {
-		records, e := s.Query(ctx, filter)
-		if e != nil {
-			return nil, e
-		}
-		count, e := s.Count(ctx)
-		if e != nil {
-			return nil, e
-		}
-		var series []journal.Record
-		if selected > 0 {
-			series, e = s.Series(ctx, selected, 120)
-			if e != nil {
-				return nil, e
-			}
-		}
-		latest, e := s.LatestTasks(ctx)
-		if e != nil {
-			return nil, e
-		}
-		return libraryRefreshSnapshot{records: records, series: series, latest: latest, count: count}, nil
+		return readLibrary(ctx, s, filter, selected)
 	}}
 	job.apply = func(value any, e error) {
 		l.refreshPending = false
-		if generation != l.refreshGeneration || l.refreshAgain {
+		if generation != l.refreshGeneration || l.refreshAgain || selected != l.selectedTask {
 			l.refreshAgain = false
 			l.refresh()
 			return
@@ -356,17 +287,17 @@ func (l *libraryState) addTask() {
 	}
 	interval, e := strconv.Atoi(strings.TrimSpace(l.interval))
 	if e != nil {
-		l.notice = "Invalid interval"
+		l.monitorNotice = "Invalid interval"
 		return
 	}
 	slow, e := strconv.Atoi(strings.TrimSpace(l.slow))
 	if e != nil {
-		l.notice = "Invalid slow threshold"
+		l.monitorNotice = "Invalid slow threshold"
 		return
 	}
 	t, e := monitor.Validate(journal.Task{Name: l.name, Kind: []string{"TCP", "HTTP"}[l.kind], Target: l.target, IntervalSec: interval, SlowMS: slow})
 	if e != nil {
-		l.notice = e.Error()
+		l.monitorNotice = e.Error()
 		return
 	}
 	l.taskPending = true
@@ -385,65 +316,20 @@ func (l *libraryState) addTask() {
 		t.ID = id
 		l.tasks = append(l.tasks, t)
 		l.selectedTask = id
+		l.series = nil
+		l.trendIndex = 0
+		l.trendWindow.reset()
 		l.name = ""
 		l.target = ""
-		l.notice = "Monitor added (paused)"
+		l.monitorQuery = ""
+		l.monitorJump = fmt.Sprintf("task-%d", id)
+		l.monitorNotice = "Monitor added (paused)"
 		l.dirty = true
 	}
 	if e := l.db.submitOrError(job); e != nil {
 		l.taskPending = false
 		l.fail(e)
 	}
-}
-func (l *libraryState) deleteTask(id int64) {
-	if l.scheduler.Active() == id || l.store == nil {
-		return
-	}
-	if l.deletingTasks == nil {
-		l.deletingTasks = map[int64]bool{}
-	}
-	if l.deletingTasks[id] {
-		return
-	}
-	l.deletingTasks[id] = true
-	job := journalJob{kind: "delete monitor", write: true, run: func(ctx context.Context, s *journal.Store) (any, error) { return nil, s.DeleteTask(ctx, id) }}
-	job.apply = func(_ any, e error) {
-		delete(l.deletingTasks, id)
-		if e != nil {
-			l.fail(e)
-			return
-		}
-		l.scheduler.Pause(id)
-		for i, t := range l.tasks {
-			if t.ID == id {
-				l.tasks = append(l.tasks[:i], l.tasks[i+1:]...)
-				break
-			}
-		}
-		if l.selectedTask == id {
-			l.selectedTask = 0
-			l.series = nil
-			if len(l.tasks) > 0 {
-				l.selectedTask = l.tasks[0].ID
-			}
-		}
-		l.confirmDelete = 0
-		l.notice = "Monitor removed; existing observations retained"
-		l.dirty = true
-	}
-	if e := l.db.submitOrError(job); e != nil {
-		delete(l.deletingTasks, id)
-		l.fail(e)
-	}
-}
-
-func (l *libraryState) applyFilters() {
-	l.appliedSearch = strings.TrimSpace(l.search)
-	l.before = 0
-	l.cursors = nil
-	l.selectedRecord = 0
-	l.dirty = true
-	l.refresh()
 }
 func (l *libraryState) recordDiagnostic(r diagnostic.Report) {
 	state := "OK"
@@ -588,7 +474,17 @@ func (l *libraryState) recordProtocol(page int, r protocol.Report) {
 func (a *workspace) monitorView(c *ui.Context) {
 	l := &a.library
 	t := c.Theme()
-	ui.Scroll(c.Key("monitor-scroll")).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
+	if l.store != nil && (l.monitorNotice != "" || l.problem != "") {
+		a.monitorFeedback(c)
+	}
+	scroll := ui.Scroll(c.Key("monitor-scroll")).TrackScroll(&l.monitorScroll)
+	show := func(item ui.Element, key string) {
+		if l.monitorJump == key {
+			item.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollStart})
+			l.monitorJump = ""
+		}
+	}
+	scroll.Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
 		if l.store == nil {
 			ui.Text(c, a.tr("Monitoring unavailable: local database not open.")).Bold()
 			ui.Text(c, l.problem).TextColor(t.TextMuted)
@@ -608,6 +504,9 @@ func (a *workspace) monitorView(c *ui.Context) {
 		ui.Row(c).Gap(8).Children(func() {
 			ui.Text(c, a.tr("Monitors")).FontSize(17).Bold()
 			ui.Spacer(c)
+			if len(l.tasks) > 0 && ui.Button(c, a.tr("New monitor…")).Disabled(l.taskPending || len(l.tasks) >= journal.MaxTasks || a.storageBusy()).Clicked() {
+				l.monitorJump = "add"
+			}
 			if ui.Button(c, a.tr("Pause all")).Disabled(l.scheduler.EnabledCount() == 0 && !a.monitorBusy()).Clicked() {
 				l.scheduler.PauseAll()
 			}
@@ -616,12 +515,29 @@ func (a *workspace) monitorView(c *ui.Context) {
 		if l.historyDisabled {
 			ui.Text(c, a.tr("Monitoring is disabled while history saving is off.")).FontSize(12).TextColor(t.Warning)
 		}
+		if len(l.tasks) > 3 || l.monitorQuery != "" {
+			ui.SearchField(c.Key("monitor-search"), &l.monitorQuery).Label(a.tr("Search monitors")).Placeholder(a.tr("Search by monitor name or target")).MaxLength(256)
+		}
+		if len(l.tasks) == journal.MaxTasks {
+			ui.Text(c, a.tr("Monitor limit reached")).FontSize(12).TextColor(t.Warning)
+		}
+		q := strings.ToLower(strings.TrimSpace(l.monitorQuery))
+		shown := 0
+		selectedShown := false
 		for _, task := range l.tasks {
-			ui.Column(c.Key(fmt.Sprintf("task-%d", task.ID))).Padding(12).Gap(7).Background(t.Surface).Border(1, t.Border).Radius(cardRadius).Children(func() {
+			if q != "" && !strings.Contains(strings.ToLower(task.Name+" "+task.Kind+" "+task.Target), q) {
+				continue
+			}
+			shown++
+			selectedShown = selectedShown || l.selectedTask == task.ID
+			key := fmt.Sprintf("task-%d", task.ID)
+			card := ui.Column(c.Key(key)).Padding(12).Gap(7).Background(t.Surface).Border(1, t.Border).Radius(cardRadius)
+			show(card, key)
+			card.Children(func() {
 				ui.Row(c).Gap(8).Children(func() {
 					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-						ui.Text(c, task.Name).Bold().SingleLine()
-						ui.Text(c, task.Kind+" · "+task.Target).FontSize(11).SingleLine().TextColor(t.TextMuted)
+						ui.Text(c, task.Name).Bold().SingleLine().Tooltip(task.Name)
+						ui.Text(c, task.Kind+" · "+task.Target).FontSize(11).SingleLine().TextColor(t.TextMuted).Tooltip(task.Target)
 					})
 					status := "Paused"
 					if l.scheduler.Enabled(task.ID) {
@@ -629,13 +545,16 @@ func (a *workspace) monitorView(c *ui.Context) {
 					}
 					if l.scheduler.Active() == task.ID {
 						status = "Running"
+						if !l.scheduler.Enabled(task.ID) {
+							status = "Canceling…"
+						}
 					}
 					ui.Text(c, a.tr(status)).FontSize(11).Bold().TextColor(statusColor(t, status))
 					if l.scheduler.Enabled(task.ID) {
 						if ui.Button(c, a.tr("Pause")).Clicked() {
 							l.scheduler.Pause(task.ID)
 						}
-					} else if ui.Button(c, a.tr("Resume")).Disabled(l.scheduler.Active() == task.ID || l.historyDisabled || a.storageBusy()).Clicked() {
+					} else if ui.Button(c, a.tr("Resume")).Disabled(l.scheduler.Active() == task.ID || l.historyDisabled || l.taskPending || a.settings.saving || a.storageBusy() || l.reloading).Clicked() {
 						l.scheduler.Resume(task, time.Now())
 					}
 				})
@@ -644,7 +563,7 @@ func (a *workspace) monitorView(c *ui.Context) {
 					if last.LatencyMS != nil {
 						latency = fmt.Sprintf("%.2f ms", *last.LatencyMS)
 					}
-					ui.Textf(c, a.tr("Last: %s · %s · %s"), a.tr(last.State), latency, last.At.Local().Format("Jan 02 15:04:05")).FontSize(11).TextColor(t.TextMuted)
+					ui.Textf(c, a.tr("Last: %s · %s · %s"), a.tr(last.State), latency, last.At.Local().Format("01-02 15:04:05")).FontSize(11).TextColor(t.TextMuted)
 					if last.Anomaly != "" {
 						ui.Text(c, a.tr(last.Anomaly)).FontSize(11).Bold()
 					}
@@ -654,60 +573,92 @@ func (a *workspace) monitorView(c *ui.Context) {
 				ui.Row(c).Gap(8).Wrap().Children(func() {
 					ui.Textf(c, a.tr("%ds interval · slow ≥ %dms"), task.IntervalSec, task.SlowMS).FontSize(11).TextColor(t.TextMuted)
 					if due, ok := l.scheduler.Next(task.ID); ok && l.scheduler.Active() != task.ID {
-						ui.Text(c, "Next "+due.Format("15:04:05")).FontSize(11).TextColor(t.TextMuted)
+						ui.Textf(c, a.tr("Next %s"), due.Format("15:04:05")).FontSize(11).TextColor(t.TextMuted)
 					}
 					ui.Spacer(c)
+					if ui.Button(c, a.tr("View history")).Disabled(a.storageBusy() || l.taskPending).Clicked() {
+						a.showMonitorHistory(task)
+					}
 					if ui.Button(c, a.tr("Trend")).Disabled(a.storageBusy()).Clicked() {
+						l.series = nil
 						l.selectedTask = task.ID
+						selectedShown = true
+						l.monitorJump = "trend"
 						l.trendIndex = 0
 						l.trendWindow.reset()
 						l.dirty = true
 						l.refresh()
 					}
-					label := "Remove"
-					if l.confirmDelete == task.ID {
-						label = "Confirm remove"
+					disabled := !a.canEditTask(task)
+					if ui.Button(c, a.tr("Edit")).Disabled(disabled).Tooltip(a.tr("Pause this monitor before editing or removing it.")).Clicked() {
+						a.editTask(task, false)
 					}
-					if ui.Button(c, a.tr(label)).Disabled(l.scheduler.Active() == task.ID || a.storageBusy()).Clicked() {
-						if l.confirmDelete == task.ID {
-							l.deleteTask(task.ID)
-						} else {
-							l.confirmDelete = task.ID
-						}
+					if ui.Button(c, a.tr("Remove")).Disabled(disabled).Tooltip(a.tr("Pause this monitor before editing or removing it.")).Clicked() {
+						a.editTask(task, true)
 					}
 				})
 			})
 		}
 		if len(l.tasks) == 0 {
 			ui.Text(c, a.tr("No monitors. Add an authorized target below.")).FontSize(12).TextColor(t.TextMuted)
+		} else if shown == 0 {
+			ui.Text(c, a.tr("No matching monitors")).FontSize(12).TextColor(t.TextMuted)
 		}
-		if l.selectedTask > 0 {
+		if l.selectedTask > 0 && selectedShown {
 			a.monitorTrend(c)
 		}
-		ui.Column(c).Padding(14).Gap(9).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Children(func() {
-			ui.Text(c, a.tr("Add monitor")).FontSize(16).Bold()
-			ui.TextInput(c.Key("monitor-name"), &l.name).Label(a.tr("Monitor name")).Placeholder(a.tr("Name")).MaxLength(80)
+		add := ui.Column(c.Key("monitor-form")).Padding(14).Gap(9).Radius(cardRadius).Background(t.Surface).Border(1, t.Border)
+		show(add, "add")
+		add.Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, a.tr("Add monitor")).FontSize(16).Bold().Grow(1)
+				if len(l.tasks) > 0 && ui.Button(c.Key("form-return"), a.tr("Back to top")).Clicked() {
+					l.monitorScroll.Y = 0
+				}
+			})
+			locked := l.taskPending || a.storageBusy() || l.reloading
+			ui.TextInput(c.Key("monitor-name"), &l.name).Label(a.tr("Monitor name")).Placeholder(a.tr("Name")).MaxLength(80).Disabled(locked)
 			ui.Row(c).Gap(8).Children(func() {
-				ui.Segmented(c.Key("monitor-kind"), &l.kind, a.tr("TCP"), a.tr("HTTP")).Label(a.tr("Monitor kind"))
+				ui.Segmented(c.Key("monitor-kind"), &l.kind, a.tr("TCP"), a.tr("HTTP")).Label(a.tr("Monitor kind")).Disabled(locked)
 				ph := "host:443"
 				if l.kind == 1 {
 					ph = "https://host/health"
 				}
-				ui.TextInput(c.Key("monitor-target"), &l.target).Label(a.tr("Monitor target")).Placeholder(ph).MaxLength(1024).Grow(1)
+				ui.TextInput(c.Key("monitor-target"), &l.target).Label(a.tr("Monitor target")).Placeholder(ph).MaxLength(1024).Grow(1).Disabled(locked)
 			})
 			ui.Row(c).Gap(8).Wrap().Children(func() {
 				ui.Text(c, a.tr("Interval (s)")).FontSize(11)
-				ui.TextInput(c.Key("monitor-interval"), &l.interval).Width(80).MaxLength(4)
+				ui.TextInput(c.Key("monitor-interval"), &l.interval).Width(80).MaxLength(4).Disabled(locked)
 				ui.Text(c, a.tr("Slow (ms)")).FontSize(11)
-				ui.TextInput(c.Key("monitor-slow"), &l.slow).Width(80).MaxLength(5)
+				ui.TextInput(c.Key("monitor-slow"), &l.slow).Width(80).MaxLength(5).Disabled(locked)
 				ui.Spacer(c)
-				if ui.PrimaryButton(c, a.tr("Add paused monitor")).Disabled(len(l.tasks) >= journal.MaxTasks || a.storageBusy()).Clicked() {
+				if ui.PrimaryButton(c, a.tr("Add paused monitor")).Disabled(len(l.tasks) >= journal.MaxTasks || locked).Clicked() {
 					l.addTask()
 				}
 			})
 			ui.Text(c, a.tr("30–3600 s · HTTP GET headers, 200–399 accepted · no query, proxy or credentials. Task URL is saved locally.")).FontSize(11).TextColor(t.TextMuted)
 		})
-		a.libraryMessages(c)
+	})
+}
+
+func (a *workspace) monitorFeedback(c *ui.Context) {
+	l, t := &a.library, c.Theme()
+	ui.Row(c.Key("monitor-feedback")).Gap(10).AlignItems(ui.Center).Padding(8, pageInset).Background(t.Surface).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+			if l.monitorNotice != "" {
+				ui.Text(c, a.tr(l.monitorNotice)).FontSize(12).Bold()
+			}
+			if l.problem != "" {
+				ui.Text(c, a.tr("Local storage")+" · "+a.tr(l.problem)).FontSize(11).SingleLine().TextColor(t.Danger).Tooltip(l.problem)
+			}
+		})
+		if l.problem != "" && ui.Button(c, a.tr("Open settings")).Clicked() {
+			a.navigate(14)
+			a.settings.jumpToBackup = true
+		}
+		if l.monitorNotice != "" && ui.Button(c, a.tr("Dismiss notice")).Clicked() {
+			l.monitorNotice = ""
+		}
 	})
 }
 func boolInt(v bool) int {
@@ -723,7 +674,7 @@ func (a *workspace) monitorTrend(c *ui.Context) {
 	interval := 60 * time.Second
 	for _, task := range l.tasks {
 		if task.ID == l.selectedTask {
-			title = task.Name + " · trend"
+			title = fmt.Sprintf(a.tr("%s · trend"), task.Name)
 			interval = time.Duration(task.IntervalSec) * time.Second
 		}
 	}
@@ -734,10 +685,18 @@ func (a *workspace) monitorTrend(c *ui.Context) {
 		series = series[len(series)-limit:]
 	}
 	l.trendIndex = selectedIndex(l.trendIndex, len(series))
-	ui.Column(c).Padding(12).Gap(8).Radius(9).Border(1, t.Border).Children(func() {
+	panel := ui.Column(c.Key("trend-panel")).Padding(12).Gap(8).Radius(9).Border(1, t.Border)
+	if l.monitorJump == "trend" {
+		panel.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollStart})
+		l.monitorJump = ""
+	}
+	panel.Children(func() {
 		ui.Row(c).Gap(8).Wrap().Children(func() {
 			ui.Text(c, a.tr(title)).FontSize(16).Bold()
 			ui.Spacer(c)
+			if len(l.tasks) > 1 && ui.Button(c.Key("trend-return"), a.tr("Back to monitors")).Clicked() {
+				l.monitorScroll.Y = 0
+			}
 			if ui.Segmented(c.Key("trend-range"), &l.trendRange, "120", "60", "20").Label(a.tr("Observation window")).Changed() {
 				l.trendIndex = 0
 				l.trendWindow.reset()
@@ -837,9 +796,9 @@ func (a *workspace) monitorTrend(c *ui.Context) {
 		})
 		ui.Row(c).Children(func() {
 			lo, hi := l.trendWindow.bounds()
-			ui.Text(c, start.Add(time.Duration(float64(duration)*lo)).Format("Jan 02 15:04:05")).FontSize(10).TextColor(t.TextMuted)
+			ui.Text(c, start.Add(time.Duration(float64(duration)*lo)).Format("01-02 15:04:05")).FontSize(10).TextColor(t.TextMuted)
 			ui.Spacer(c)
-			ui.Text(c, start.Add(time.Duration(float64(duration)*hi)).Format("Jan 02 15:04:05")).FontSize(10).TextColor(t.TextMuted)
+			ui.Text(c, start.Add(time.Duration(float64(duration)*hi)).Format("01-02 15:04:05")).FontSize(10).TextColor(t.TextMuted)
 		})
 		ui.Text(c, a.tr("Status dots below plot are non-RTT observations; no zero latency is inferred.")).FontSize(10).TextColor(t.TextMuted)
 		a.chartStepper(c, "trend-stepper", &l.trendIndex, len(visible))
@@ -862,7 +821,7 @@ func (a *workspace) monitorTrend(c *ui.Context) {
 		for i := len(series) - 1; i >= 0 && shown < 8; i-- {
 			r := series[i]
 			if r.Anomaly != "" {
-				ui.Text(c, r.At.Format("Jan 02 15:04")+" · "+r.Anomaly).FontSize(11)
+				ui.Text(c, r.At.Local().Format("01-02 15:04")+" · "+a.tr(r.Anomaly)).FontSize(11)
 				shown++
 			}
 		}
@@ -878,86 +837,38 @@ func (a *workspace) libraryMessages(c *ui.Context) {
 		ui.Text(c, a.tr(l.notice)).FontSize(12).TextColor(t.TextMuted)
 	}
 	if l.problem != "" {
-		ui.Text(c, "Storage: "+l.problem).FontSize(12).Bold()
+		ui.Text(c, a.tr("Local storage")+" · "+l.problem).FontSize(12).Bold().TextColor(t.Danger)
 	}
 }
 func (a *workspace) persistentHistory(c *ui.Context) {
 	l := &a.library
 	t := c.Theme()
-	ui.Scroll(c.Key("persistent-history")).Grow(1).Padding(22).Gap(12).Children(func() {
-		ui.Row(c).Gap(8).Children(func() {
-			ui.Textf(c, a.tr("%d saved observations"), l.count).FontSize(16).Bold()
-			ui.Spacer(c)
-			if ui.Button(c, a.tr("Refresh")).Disabled(a.storageBusy()).Clicked() {
-				l.refresh()
-			}
-		})
-		ui.Row(c).Gap(8).Children(func() {
-			submit := ui.TextInput(c.Key("history-search"), &l.search).Disabled(a.storageBusy()).Label(a.tr("History search")).Placeholder(a.tr("Search target, route or note")).Grow(1).MaxLength(160).Submitted()
-			if ui.Button(c, a.tr("Search")).Disabled(a.storageBusy()).Clicked() || (submit && !a.storageBusy()) {
-				l.applyFilters()
-			}
-		})
-		ui.Row(c).Gap(10).Wrap().Children(func() {
-			kindOptions := append([]string{"All kinds"}, kinds[1:]...)
-			for i := range kindOptions {
-				kindOptions[i] = a.tr(kindOptions[i])
-			}
-			stateOptions := append([]string{"All states"}, states[1:]...)
-			for i := range stateOptions {
-				stateOptions[i] = a.tr(stateOptions[i])
-			}
-			kind, state := kindOptions[l.filterKind], stateOptions[l.filterState]
-			if ui.Select(c.Key("history-kind"), &kind, kindOptions).Label(a.tr("Record kind")).Width(158).Disabled(a.storageBusy()).Changed() {
-				for i, v := range kindOptions {
-					if v == kind {
-						l.filterKind = i
-						break
-					}
-				}
-				l.applyFilters()
-			}
-			if ui.Select(c.Key("history-state"), &state, stateOptions).Label(a.tr("Record state")).Width(140).Disabled(a.storageBusy()).Changed() {
-				for i, v := range stateOptions {
-					if v == state {
-						l.filterState = i
-						break
-					}
-				}
-				l.applyFilters()
-			}
-		})
-		ui.Row(c).Gap(8).Children(func() {
-			if ui.Button(c, a.tr("Newer")).Disabled(len(l.cursors) == 0 || a.storageBusy()).Clicked() {
-				l.before = l.cursors[len(l.cursors)-1]
-				l.cursors = l.cursors[:len(l.cursors)-1]
-				l.refresh()
-			}
-			ui.Textf(c, a.tr("Page %d · %d rows"), len(l.cursors)+1, len(l.records)).FontSize(11)
-			if ui.Button(c, a.tr("Older")).Disabled(!l.hasNext || a.storageBusy()).Clicked() {
-				l.cursors = append(l.cursors, l.before)
-				l.before = l.records[len(l.records)-1].ID
-				l.refresh()
-			}
-			ui.Spacer(c)
-			for _, format := range []string{"json", "csv", "md"} {
-				if ui.Button(c, a.tr("Export "+strings.ToUpper(format))).Disabled(a.anyBusy() || l.scheduler.EnabledCount() > 0 || l.count == 0).Clicked() {
-					a.startExport(format)
-				}
-			}
-		})
-		a.libraryMessages(c)
-		if len(l.records) == 0 {
-			ui.Text(c, a.tr("No matching observations")).TextColor(t.TextMuted)
+	a.historyControls(c)
+	ui.Scroll(c.Key("persistent-history")).TrackScroll(&l.scroll).Grow(1).MinHeight(0).Padding(12, pageInset, pageInset, pageInset).Gap(10).Children(func() {
+		if l.exportPath != "" && a.storage.kind != "export" {
+			a.exportReceipt(c)
 		}
-		for _, r := range l.records {
+		a.libraryMessages(c)
+		if len(l.history.Records) == 0 {
+			label := "No matching observations"
+			if l.refreshPending {
+				label = "Loading history…"
+			} else if l.dirty {
+				label = "History unavailable. Refresh to retry."
+			}
+			ui.Text(c, a.tr(label)).TextColor(t.TextMuted)
+		}
+		for _, r := range l.history.Records {
 			ui.Column(c.Key(fmt.Sprintf("record-%d", r.ID))).Padding(10).Gap(5).Radius(8).Background(t.Surface).Border(1, t.Border).Children(func() {
 				ui.Row(c).Gap(8).Children(func() {
+					if l.removal.ids != nil {
+						a.removalCheck(c, r)
+					}
 					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 						ui.Text(c, a.tr(r.Kind)+" · "+r.Target).FontSize(12).Bold().SingleLine().Tooltip(r.Target)
-						ui.Text(c, r.At.Local().Format("Jan 02 15:04:05")+" · "+r.Route).FontSize(10).TextColor(t.TextMuted).SingleLine()
+						ui.Text(c, a.observationStamp(r, "01-02 15:04:05")).FontSize(10).TextColor(t.TextMuted).SingleLine()
 					})
-					a.statusText(c, r.State)
+					a.observationStatus(c, r)
 					latency := "—"
 					if r.LatencyMS != nil {
 						latency = fmt.Sprintf("%.2f ms", *r.LatencyMS)
@@ -982,110 +893,34 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 					a.detailPanel(c, fmt.Sprintf("record-detail-%d", r.ID), func() {
 						ui.Text(c, a.tr("Observation details")).FontSize(13).Bold()
 						ui.Text(c, r.Target).FontSize(12)
-						ui.Text(c, r.At.Local().Format("2006-01-02 15:04:05 MST")+" · "+r.Route).FontSize(11).TextColor(t.TextMuted)
-						status := "—"
-						if r.HTTPStatus > 0 {
-							status = fmt.Sprint(r.HTTPStatus)
-						}
-						ui.Textf(c, a.tr("HTTP status %s · %d/%d successes"), status, r.Success, r.Attempts).FontSize(11)
+						ui.Text(c, a.observationStamp(r, "2006-01-02 15:04:05 MST")).FontSize(11).TextColor(t.TextMuted)
+						a.recordFacts(c, r)
 						ui.Text(c, r.Note).FontSize(11).TextColor(t.TextMuted)
-						ui.Row(c).Gap(8).Children(func() {
+						ui.Row(c).Gap(8).Wrap().Children(func() {
 							if ui.Button(c, a.tr("Copy summary")).Clicked() {
-								a.copyText(c, fmt.Sprintf("%s | %s | %s | %s\n%s\n%s", r.At.Format(time.RFC3339), r.Kind, r.Target, r.State, r.Note, r.Anomaly))
+								a.copyText(c, recordSummary(r))
 							}
-							if ui.Button(c, a.tr("Related evidence")).Clicked() {
-								a.openAnalysis(r.Kind, r.Target)
+							if ui.Button(c, a.tr("Related evidence")).Disabled(recordHost(r.Kind, r.Target) == "").Clicked() {
+								a.openAnalysisAt(r.Kind, r.Target, r.ID)
 							}
 							if ui.Button(c, a.tr("Copy target")).Clicked() {
 								a.copyText(c, r.Target)
+							}
+							if l.removal.ids == nil && ui.Button(c, a.tr("Remove…")).TextColor(t.Danger).Disabled(!a.mayRemoveHistory()).Clicked() {
+								a.reviewRemoval(r.ID)
 							}
 						})
 					})
 				}
 			})
 		}
-		ui.Column(c).Padding(12).Gap(8).Border(1, t.Border).Radius(9).Children(func() {
-			ui.Text(c, a.tr("Data retention")).FontSize(15).Bold()
-			ui.Text(c, a.tr("Local summaries only · up to 10,000 records · applying a shorter retention deletes expired records. Exports are separate files.")).FontSize(11).TextColor(t.TextMuted)
-			ui.Row(c).Gap(8).Wrap().Children(func() {
-				if ui.Segmented(c.Key("retention"), &l.retentionChoice, a.tr("7 days"), a.tr("30 days"), a.tr("90 days")).Label(a.tr("Retention")).Disabled(a.anyBusy()).Changed() {
-					l.confirmRetention = 0
-				}
-				days := []int{7, 30, 90}[l.retentionChoice]
-				label := "Apply retention"
-				if l.confirmRetention == days && days < l.days {
-					label = "Confirm shorter retention"
-				}
-				if ui.Button(c, a.tr(label)).Disabled(a.anyBusy() || l.scheduler.EnabledCount() > 0 || days == l.days).Clicked() {
-					if days < l.days && l.confirmRetention != days {
-						l.confirmRetention = days
-						return
-					}
-					l.confirmRetention = 0
-					if l.retentionPending {
-						return
-					}
-					l.retentionPending = true
-					at := time.Now()
-					job := journalJob{kind: "set history retention", write: true, run: func(ctx context.Context, store *journal.Store) (any, error) {
-						return nil, store.SetRetention(ctx, days, at)
-					}}
-					job.apply = func(_ any, e error) {
-						l.retentionPending = false
-						if e != nil {
-							l.fail(e)
-							return
-						}
-						l.days = days
-						l.notice = "Retention updated; expired records removed"
-						l.applyFilters()
-					}
-					if e := l.db.submitOrError(job); e != nil {
-						l.retentionPending = false
-						l.fail(e)
-					}
-				}
-				ui.Textf(c, a.tr("Current %d days"), l.days).FontSize(11)
-				if l.confirmRetention > 0 && ui.Button(c, a.tr("Cancel")).Clicked() {
-					l.confirmRetention = 0
-				}
-			})
-			if !l.confirmClear {
-				ui.Row(c).Children(func() {
-					ui.Spacer(c)
-					if ui.Button(c, a.tr("Clear all records")).Disabled(a.anyBusy() || l.scheduler.EnabledCount() > 0 || l.count == 0).Clicked() {
-						l.confirmClear = true
-					}
-				})
-			} else {
-				ui.Text(c, a.tr("Delete saved tool observations? Sessions, monitors and exported files remain.")).FontSize(12).Bold()
-				ui.Row(c).Gap(8).Children(func() {
-					if ui.Button(c, a.tr("Cancel clear")).Clicked() {
-						l.confirmClear = false
-					}
-					if ui.Button(c, a.tr("Confirm clear")).Disabled(a.anyBusy() || l.scheduler.EnabledCount() > 0 || l.clearPending).Clicked() {
-						if l.clearPending {
-							return
-						}
-						l.clearPending = true
-						job := journalJob{kind: "clear observations", write: true, run: func(ctx context.Context, store *journal.Store) (any, error) { return nil, store.Clear(ctx) }}
-						job.apply = func(_ any, e error) {
-							l.clearPending = false
-							if e != nil {
-								l.fail(e)
-								return
-							}
-							l.confirmClear = false
-							l.notice = "All saved observations cleared"
-							l.applyFilters()
-						}
-						if e := l.db.submitOrError(job); e != nil {
-							l.clearPending = false
-							l.fail(e)
-						}
-					}
-				})
-			}
-		})
+
 	})
+	if l.exportOpen {
+		a.exportDialog(c)
+	} else if l.retentionOpen {
+		a.retentionDialog(c)
+	} else if l.removal.open {
+		a.removalDialog(c)
+	}
 }

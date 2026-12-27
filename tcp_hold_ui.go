@@ -21,6 +21,11 @@ func (s *toolState) holdConfig() (probe.HoldConfig, error) {
 	cfg := probe.HoldConfig{Host: s.host, Port: port, Family: []probe.Family{probe.Auto, probe.V4, probe.V6}[s.family], Duration: []time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second}[s.holdSeconds], Echo: s.holdEcho}
 	return cfg, cfg.Validate()
 }
+func (s *toolState) revokeEcho() {
+	s.holdEchoAuthorized = false
+	s.holdEchoConfig = probe.HoldConfig{}
+}
+
 func (s *toolState) startHold() {
 	cfg, e := s.holdConfig()
 	if e != nil {
@@ -31,8 +36,7 @@ func (s *toolState) startHold() {
 		s.message = "Authorize the exact echo endpoint first"
 		return
 	}
-	s.holdEchoAuthorized = false
-	s.holdEchoConfig = probe.HoldConfig{}
+	s.revokeEcho()
 
 	s.hold = nil
 	s.samples = nil
@@ -47,7 +51,11 @@ func (s *toolState) startHold() {
 func (a *workspace) holdView(c *ui.Context) {
 	t := c.Theme()
 	r := a.tools.hold
-	ui.Column(c).Padding(14).Gap(9).Radius(cardRadius).Border(1, t.Border).Background(t.Surface).Children(func() {
+	panel := ui.Column(c).Padding(14).Gap(9).Radius(cardRadius).Border(1, t.Border).Background(t.Surface)
+	if r != nil {
+		a.readers[3].mark(panel)
+	}
+	panel.Children(func() {
 		ui.Text(c, a.tr("TCP connection observation")).FontSize(16).Bold()
 		if r == nil {
 			ui.Text(c, a.tr("No connection observation yet")).FontSize(12).TextColor(t.TextMuted)

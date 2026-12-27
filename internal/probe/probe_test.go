@@ -166,7 +166,7 @@ func TestPingParsing(t *testing.T) {
 	}
 }
 func TestICMPLoopback(t *testing.T) {
-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		t.Skip("adapter unavailable")
 	}
 	for _, s := range []Sample{{Family: V4, Address: "127.0.0.1"}, {Family: V6, Address: "::1"}} {
@@ -177,8 +177,17 @@ func TestICMPLoopback(t *testing.T) {
 			if v.Status == Unavailable || v.Status == Timeout {
 				t.Skipf("environment: %s", v.Detail)
 			}
-			if v.Status != OK || !v.RTTValid || v.EchoSent != 1 || v.EchoReceived != 1 {
+			if v.Status != OK || v.EchoSent != 1 || v.EchoReceived != 1 {
 				t.Fatal(v)
+			}
+			// Windows often gives only an upper bound (<1 ms) for loopback.
+			// Require the explicit unavailable marker and no invented duration.
+			if !v.RTTValid {
+				if runtime.GOOS != "windows" || v.RTT != 0 || !strings.Contains(v.Detail, "exact RTT unavailable") {
+					t.Fatal(v)
+				}
+				t.Logf("real local echo: %s %s", s.Address, v.Detail)
+				return
 			}
 			t.Logf("real local echo: %s %s", s.Address, v.RTT)
 		})

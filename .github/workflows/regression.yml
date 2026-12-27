@@ -1,0 +1,170 @@
+name: Desktop regression
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      attach_to_draft:
+        type: boolean
+        description: Upload verified packages to an empty draft for the selected version tag
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  macos:
+    name: macOS · app, UI and data compatibility
+    runs-on: macos-15
+    timeout-minutes: 35
+    env:
+      CGO_ENABLED: '1'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.4'
+      - name: Check modules, formatting and native UI
+        run: |
+          go mod download
+          go mod verify
+          git ls-files -z '*.go' | xargs -0 gofmt -l > "$RUNNER_TEMP/unformatted"
+          cat "$RUNNER_TEMP/unformatted"
+          test ! -s "$RUNNER_TEMP/unformatted"
+          go vet -tags endurance ./...
+          go tool mygo vet
+      - name: Run desktop and package tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/screens"
+          NETSCOPE_CAPTURE="$RUNNER_TEMP/screens" go test -v -count=1 -timeout 15m -shuffle=on ./...
+      - name: Preserve synthetic UI samples for review
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: workspace-samples
+          path: ${{ runner.temp }}/screens/p14-*.png
+          if-no-files-found: ignore
+          retention-days: 1
+      - name: Cross-read v0.13.1 SQLite and JSON in six time zones
+        run: bash scripts/test-backup-compat.sh
+      - name: Exercise real windows in disposable homes
+        run: python3 scripts/test-macos-app.py
+      - name: Verify both disk images and the zipped application
+        if: github.event.pull_request.draft != true
+        run: bash scripts/package-macos.sh "$RUNNER_TEMP/netscope-macos"
+      - name: Check for generated tracked changes
+        run: git diff --exit-code
+      - name: Preserve verified disk images and ZIP
+        if: github.event.pull_request.draft != true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-package
+          path: ${{ runner.temp }}/netscope-macos/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  race:
+    name: macOS · races and interrupted restores
+    if: github.event.pull_request.draft != true
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.4'
+      - name: Run race detection and interrupted restore cases
+        run: go test -v -race -tags endurance -skip '^TestStorageEndurance$' -count=1 -shuffle=on -timeout 20m ./...
+      - name: Exercise full data capacity and all six export variants
+        run: go test -count=1 -tags endurance -run '^TestStorageEndurance$' -timeout 12m -v . -args -journal-duration=6m
+
+  windows:
+    if: github.event.pull_request.draft != true
+    uses: ./.github/workflows/windows-installer.yml
+    with:
+      verify_only: true
+      stage_assets: true
+
+  assemble:
+    name: Verify all four release packages
+    needs: [macos, windows, race]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      manifest: ${{ steps.verify.outputs.manifest }}
+      tag: ${{ steps.verify.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get packages from this run only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" -n macos-package -D "$RUNNER_TEMP/mac"
+          gh run download "$GITHUB_RUN_ID" -n windows-package -D "$RUNNER_TEMP/windows"
+      - id: verify
+        name: Verify file list and both native checksum files
+        run: |
+          python3 scripts/assemble-release.py "$RUNNER_TEMP/mac" "$RUNNER_TEMP/windows" "$RUNNER_TEMP/release"
+          echo "tag=v$(jq -er .version mygo.json)" >> "$GITHUB_OUTPUT"
+          cd "$RUNNER_TEMP/release"
+          sha256sum --strict -c SHA256SUMS.txt
+          echo "manifest=$(sha256sum SHA256SUMS.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          sed 's/^/    /' SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-packages
+          path: ${{ runner.temp }}/release/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  draft:
+    name: Attach to matching release draft
+    if: github.event_name == 'workflow_dispatch' && inputs.attach_to_draft
+    needs: assemble
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Refuse published releases, moved tags and existing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EXPECTED_TAG: ${{ needs.assemble.outputs.tag }}
+          MANIFEST: ${{ needs.assemble.outputs.manifest }}
+        run: |
+          test "$GITHUB_REF" = "refs/tags/$EXPECTED_TAG"
+          test "$(gh api "repos/$GH_REPO/commits/$EXPECTED_TAG" --jq .sha)" = "$GITHUB_SHA"
+          gh run download "$GITHUB_RUN_ID" -n release-packages -D packages
+          cd packages
+          echo "$MANIFEST  SHA256SUMS.txt" | sha256sum --strict -c -
+          sha256sum --strict -c SHA256SUMS.txt
+          test "$(find . -maxdepth 1 -type f | wc -l)" = 5
+          gh release view "$EXPECTED_TAG" --json tagName,isDraft,assets |
+            jq -e --arg tag "$EXPECTED_TAG" '.tagName == $tag and .isDraft and (.assets | length == 0)'
+          gh release upload "$EXPECTED_TAG" ./*.dmg ./*.zip ./*.exe SHA256SUMS.txt
+          gh release view "$EXPECTED_TAG" --json isDraft,assets > "$RUNNER_TEMP/attached.json"
+          jq -e '.isDraft and (.assets | length == 5)' "$RUNNER_TEMP/attached.json"
+          for file in *.dmg *.zip *.exe SHA256SUMS.txt; do
+            digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            jq -e --arg name "$file" --arg hash "$digest" '.assets[] | select(.name == $name and .state == "uploaded" and .digest == $hash)' "$RUNNER_TEMP/attached.json"
+          done

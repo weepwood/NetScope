@@ -7,7 +7,21 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/mattn/go-sqlite3"
 )
+
+// Only lock contention indicates that another process may own this profile.
+// A missing directory, permission failure or invalid lock file needs feedback.
+var ErrInstanceBusy = errors.New("NetScope data directory is locked or unavailable; close the other instance")
+
+func instanceError(err error) error {
+	var e sqlite3.Error
+	if errors.As(err, &e) && (e.Code == sqlite3.ErrBusy || e.Code == sqlite3.ErrLocked) {
+		return ErrInstanceBusy
+	}
+	return err
+}
 
 // A separate SQLite lock database holds an exclusive transaction for this process.
 // SQLite releases the lock on process exit, including abnormal exit. Never remove it
@@ -70,12 +84,12 @@ func AcquireInstance(dir string) (*Instance, error) {
 	conn, e := db.Conn(ctx)
 	if e != nil {
 		db.Close()
-		return nil, errors.New("NetScope data directory is locked or unavailable; close the other instance")
+		return nil, instanceError(e)
 	}
 	if _, e = conn.ExecContext(ctx, "BEGIN EXCLUSIVE"); e != nil {
 		conn.Close()
 		db.Close()
-		return nil, errors.New("NetScope data directory is locked or unavailable; close the other instance")
+		return nil, instanceError(e)
 	}
 	return &Instance{db, conn}, nil
 }

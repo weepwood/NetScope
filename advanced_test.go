@@ -137,8 +137,8 @@ func TestAdvancedProxyValidationAndCredentialClear(t *testing.T) {
 	if e := tt.Click("Run observation"); e != nil {
 		t.Fatal(e)
 	}
-	if f.password != "" {
-		t.Fatal("password retained in form")
+	if f.user != "" || f.password != "" {
+		t.Fatal("sign-in retained in form")
 	}
 	collectAdvanced(t, a)
 	r := a.advanced.results[2].reports

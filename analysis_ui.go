@@ -17,16 +17,19 @@ import (
 const analysisPage = 15
 
 type analysisState struct {
-	refreshed                             time.Time
-	loaded, loading, saving               bool
-	deleting                              map[int64]bool
-	presets                               []journal.TargetPreset
-	records                               []journal.Record
-	recent                                []string
-	name, origin, host, kind, notice      string
-	family, deadline, tab                 int
-	selected, baseline, candidate, remove int64
-	offset                                int
+	refreshed                        time.Time
+	loaded, loading, saving          bool
+	presetNotice, presetQuery        string
+	presets                          []journal.TargetPreset
+	records                          []journal.Record
+	recent                           []string
+	name, origin, host, kind, notice string
+	family, deadline, tab            int
+	selected, baseline, candidate    int64
+	offset, visible, matched         int
+	index                            *evidenceIndex
+	anchor, reveal                   int64
+	scroll                           ui.ScrollState
 }
 
 func recordHost(kind, raw string) string {
@@ -77,95 +80,19 @@ func recentOrigin(r journal.Record) string {
 	}
 	return v
 }
-func (a *workspace) refreshAnalysis() {
-	s := &a.analysis
-	if a.library.store == nil || a.storageBusy() || s.loading {
-		return
-	}
-	s.loaded = true
-	s.loading = true
-	s.records = nil
-	s.presets = nil
-	s.recent = nil
-	s.refreshed = time.Time{}
-	job := journalJob{kind: "load analysis", timeout: 6 * time.Second, run: func(ctx context.Context, store *journal.Store) (any, error) {
-		presets, e := store.Presets(ctx)
-		if e != nil {
-			return nil, e
-		}
-		rows, e := store.Query(ctx, journal.Filter{Limit: 1000})
-		if e != nil {
-			return nil, e
-		}
-		return struct {
-			presets []journal.TargetPreset
-			rows    []journal.Record
-		}{presets, rows}, nil
-	}}
-	job.apply = func(value any, e error) {
-		s.loading = false
-		if e != nil {
-			s.notice = e.Error()
-			return
-		}
-		snapshot, ok := value.(struct {
-			presets []journal.TargetPreset
-			rows    []journal.Record
-		})
-		if !ok {
-			s.notice = "Invalid analysis snapshot"
-			return
-		}
-		rows := snapshot.rows
-		s.refreshed = time.Now()
-		s.presets = snapshot.presets
-		s.records = rows
-		s.recent = nil
-		seen := map[string]bool{}
-		for _, r := range rows {
-			v := recentOrigin(r)
-			if v != "" && !seen[v] && len(s.recent) < 12 {
-				s.recent = append(s.recent, v)
-				seen[v] = true
-			}
-		}
-		exists := func(id int64) bool {
-			for _, r := range rows {
-				if r.ID == id {
-					return true
-				}
-			}
-			return false
-		}
-		if !exists(s.baseline) {
-			s.baseline = 0
-		}
-		if !exists(s.candidate) {
-			s.candidate = 0
-		}
-		if !exists(s.selected) {
-			s.selected = 0
-		}
-		s.offset = 0
-		s.notice = ""
-	}
-	if e := a.library.db.submitOrError(job); e != nil {
-		s.loading = false
-		s.loaded = false
-		s.notice = e.Error()
-	}
+func (a *workspace) openAnalysis(kind, target string) {
+	a.openAnalysisAt(kind, target, 0)
 }
 
-func (a *workspace) openAnalysis(kind, target string) {
+func (a *workspace) openAnalysisAt(kind, target string, id int64) {
 	a.navigate(analysisPage)
-	a.analysis.host = recordHost(kind, target)
-	a.analysis.baseline = 0
-	a.analysis.candidate = 0
-	a.analysis.selected = 0
-	a.analysis.tab = 1
-	a.analysis.offset = 0
-	a.analysis.kind = ""
+	s := &a.analysis
+	s.host = recordHost(kind, target)
+	s.baseline, s.candidate, s.selected = 0, 0, 0
+	s.tab, s.offset, s.kind, s.anchor = 1, 0, "", id
+	a.loadEvidencePage()
 }
+
 func (a *workspace) savePreset() {
 	s := &a.analysis
 	if a.anyBusy() || a.closing || a.library.store == nil || s.saving {
@@ -177,17 +104,17 @@ func (a *workspace) savePreset() {
 	job.apply = func(_ any, e error) {
 		s.saving = false
 		if e != nil {
-			s.notice = e.Error()
+			s.presetNotice = e.Error()
 			return
 		}
-		s.name = ""
+		s.name, s.origin, s.presetQuery = "", "", ""
 		s.loaded = false
-		s.notice = "Target saved"
+		s.presetNotice = "Target saved"
 		a.refreshAnalysis()
 	}
 	if e := a.library.db.submitOrError(job); e != nil {
 		s.saving = false
-		s.notice = e.Error()
+		s.presetNotice = e.Error()
 	}
 }
 
@@ -201,25 +128,14 @@ func (a *workspace) applyPreset(p journal.TargetPreset, page int) {
 	}
 	switch page {
 	case 0:
-		a.target = t.origin
 		a.family = p.Family
 	case 3:
-		a.tools.holdEchoAuthorized = false
-		a.tools.holdEcho = false
-		a.tools.host = t.host
-		a.tools.port = t.port
 		a.tools.family = p.Family
 	case 5, 6:
-		// Presets represent a direct target, not an implicit authorization to reuse
-		// a proxy, its credentials, or an earlier comparison configuration.
-		f := a.advanced.form(page)
-		*f = advancedForm{initialized: true, target: t.origin, deadline: p.Deadline}
-		if page == 6 {
-			f.target = net.JoinHostPort(t.host, t.port)
-		}
 	default:
 		return
 	}
+	a.setDirectTarget(t, page, p.Deadline)
 	a.navigate(page)
 }
 func (a *workspace) analysisView(c *ui.Context) {
@@ -228,14 +144,23 @@ func (a *workspace) analysisView(c *ui.Context) {
 	if !s.loaded && !a.storageBusy() {
 		a.refreshAnalysis()
 	}
-	ui.Scroll(c.Key("analysis-scroll")).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
-		ui.Row(c).Gap(8).Wrap().Children(func() {
-			ui.Segmented(c.Key("analysis-tab"), &s.tab, a.tr("Targets"), a.tr("Related evidence"), a.tr("A/B comparison")).Label(a.tr("Analysis view"))
-			ui.Spacer(c)
-			if ui.Button(c, a.tr("Refresh evidence")).Disabled(a.storageBusy() || s.loading || a.library.store == nil).Clicked() {
-				a.refreshAnalysis()
-			}
-		})
+	ui.Row(c).Padding(12, pageInset).Gap(8).Wrap().BorderWidth(0, 0, 1, 0).BorderColor(t.Border).Children(func() {
+		if ui.Segmented(c.Key("analysis-tab"), &s.tab, a.tr("Targets"), a.tr("Related evidence"), a.tr("A/B comparison")).Label(a.tr("Analysis view")).Changed() {
+			s.scroll.Y = 0
+		}
+		ui.Spacer(c)
+		if s.scroll.Y > 100 && ui.Button(c, a.tr("Top")).Tooltip(a.tr("Back to top")).Clicked() {
+			s.scroll.Y = 0
+		}
+		if ui.Button(c, a.tr("Refresh")).Tooltip(a.tr("Refresh evidence")).Disabled(a.storageBusy() || s.loading || a.library.store == nil).Clicked() {
+			a.refreshAnalysis()
+		}
+	})
+	ui.Scroll(c.Key("analysis-scroll")).TrackScroll(&s.scroll).Grow(1).MinHeight(0).Padding(12, pageInset, pageInset, pageInset).Gap(sectionGap).Children(func() {
+		if s.loading && s.tab != 1 {
+			ui.Text(c, a.tr("Loading saved observations…")).FontSize(12).TextColor(t.TextMuted)
+			return
+		}
 		if !s.refreshed.IsZero() {
 			ui.Textf(c, a.tr("Evidence snapshot: %s"), s.refreshed.Local().Format("2006-01-02 15:04:05")).FontSize(10).TextColor(t.TextMuted)
 		}
@@ -277,7 +202,19 @@ func (a *workspace) targetsView(c *ui.Context) {
 		})
 		ui.Text(c, a.tr("Family applies to diagnostics and probes; deadline applies to HTTP/TLS. HTTP/TLS presets reset proxy and request options. Applying never starts a request.")).FontSize(11).TextColor(t.TextMuted)
 	})
+	if s.presetNotice != "" {
+		ui.Text(c, a.tr(s.presetNotice)).FontSize(12).TextColor(t.TextMuted)
+	}
+	if len(s.presets) > 0 {
+		ui.SearchField(c.Key("preset-search"), &s.presetQuery).Label(a.tr("Search saved targets")).Placeholder(a.tr("Search by name or origin")).MaxLength(300)
+	}
+	query := strings.ToLower(strings.TrimSpace(s.presetQuery))
+	matches := 0
 	for _, p := range s.presets {
+		if query != "" && !strings.Contains(strings.ToLower(p.Name+" "+p.Origin), query) {
+			continue
+		}
+		matches++
 		ui.Column(c.Key(fmt.Sprintf("preset-%d", p.ID))).Padding(12).Gap(7).Background(t.Surface).Border(1, t.Border).Radius(cardRadius).Children(func() {
 			ui.Text(c, p.Name).Bold()
 			ui.Text(c, p.Origin).FontSize(12).TextColor(t.TextMuted)
@@ -289,41 +226,17 @@ func (a *workspace) targetsView(c *ui.Context) {
 					}
 				}
 				ui.Spacer(c)
-				label := "Remove"
-				if s.remove == p.ID {
-					label = "Confirm remove"
+				if ui.Button(c, a.tr("Edit")).Disabled(locked).Clicked() {
+					a.editPreset(p, false)
 				}
-				if ui.Button(c, a.tr(label)).Disabled(locked).Clicked() {
-					if s.remove != p.ID {
-						s.remove = p.ID
-					} else {
-						if s.deleting == nil {
-							s.deleting = map[int64]bool{}
-						}
-						if !s.deleting[p.ID] {
-							s.deleting[p.ID] = true
-							id := p.ID
-							job := journalJob{kind: "delete target preset", write: true, run: func(ctx context.Context, store *journal.Store) (any, error) { return nil, store.DeletePreset(ctx, id) }}
-							job.apply = func(_ any, e error) {
-								delete(s.deleting, id)
-								s.remove = 0
-								if e != nil {
-									s.notice = e.Error()
-									return
-								}
-								s.loaded = false
-								a.refreshAnalysis()
-							}
-							if e := a.library.db.submitOrError(job); e != nil {
-								delete(s.deleting, id)
-								s.remove = 0
-								s.notice = e.Error()
-							}
-						}
-					}
+				if ui.Button(c, a.tr("Remove")).Disabled(locked).Clicked() {
+					a.editPreset(p, true)
 				}
 			})
 		})
+	}
+	if matches == 0 && query != "" {
+		ui.Text(c, a.tr("No matching saved targets")).FontSize(12).TextColor(t.TextMuted)
 	}
 	ui.Text(c, a.tr("Recent origins")).FontSize(16).Bold()
 	ui.Text(c, a.tr("Derived from the latest 1000 saved observations, not a separate activity log.")).FontSize(11).TextColor(t.TextMuted)
@@ -336,41 +249,23 @@ func (a *workspace) targetsView(c *ui.Context) {
 			if ui.Button(c, a.tr("Use as preset")).Disabled(locked).Clicked() {
 				s.origin = v
 				s.name = ""
+				s.scroll.Y = 0
+				s.presetNotice = ""
 			}
 			if ui.Button(c, a.tr("Related evidence")).Clicked() {
-				s.host = recordHost("", v)
-				s.baseline = 0
-				s.candidate = 0
-				s.selected = 0
-				s.tab = 1
-				s.offset = 0
-				s.kind = ""
+				a.openAnalysis("", v)
 			}
 		})
 	}
-}
-func relatedRecords(rows []journal.Record, host, kind string) []journal.Record {
-	h := recordHost("", host)
-	if h == "" {
-		return nil
-	}
-	var out []journal.Record
-	for _, r := range rows {
-		if (kind == "" || r.Kind == kind) && recordHost(r.Kind, r.Target) == h {
-			out = append(out, r)
-		}
-	}
-	return out
 }
 func (a *workspace) relatedView(c *ui.Context) {
 	s := &a.analysis
 	t := c.Theme()
 	ui.Text(c, a.tr("Match by exact normalized hostname, across tools. This is not a causal link or a single session.")).FontSize(11).TextColor(t.TextMuted)
 	if ui.SearchField(c.Key("related-host"), &s.host).Label(a.tr("Related host")).Placeholder(a.tr("Hostname or origin")).MaxLength(300).Changed() {
-		s.offset = 0
-		s.selected = 0
-		s.baseline = 0
-		s.candidate = 0
+		s.offset, s.selected, s.anchor = 0, 0, 0
+		s.baseline, s.candidate = 0, 0
+		a.loadEvidencePage()
 	}
 	opts := append([]string{"All kinds"}, kinds[1:]...)
 	for i := range opts {
@@ -387,41 +282,68 @@ func (a *workspace) relatedView(c *ui.Context) {
 				break
 			}
 		}
-		s.offset = 0
+		s.offset, s.selected, s.anchor = 0, 0, 0
+		a.loadEvidencePage()
 	}
-	rows := relatedRecords(s.records, s.host, s.kind)
-	ui.Textf(c, a.tr("%d matching observations in latest 1000"), len(rows)).FontSize(12).Bold()
+	if s.loading {
+		ui.Text(c, a.tr("Loading saved observations…")).FontSize(12).TextColor(t.TextMuted)
+		return
+	}
+	if s.index == nil {
+		return
+	}
+	if strings.TrimSpace(s.host) == "" {
+		ui.Text(c, a.tr("Enter a hostname or choose a saved observation in History.")).FontSize(12).TextColor(t.TextMuted)
+		return
+	}
+	ui.Textf(c, a.tr("%d matches · %d saved observations"), s.matched, s.index.total).FontSize(12).Bold()
 	ui.Row(c).Gap(8).Children(func() {
 		ui.Textf(c, "A: %s   B: %s", selectionID(s.baseline), selectionID(s.candidate)).FontSize(11).TextColor(t.TextMuted).Grow(1)
 		if ui.Button(c, a.tr("Clear selection")).Disabled(s.baseline == 0 && s.candidate == 0).Clicked() {
-			s.baseline = 0
-			s.candidate = 0
+			s.baseline, s.candidate = 0, 0
+			clear(s.records[s.visible:])
+			s.records = s.records[:s.visible]
 		}
 	})
-	if len(rows) == 0 {
+	if s.matched == 0 {
 		ui.Text(c, a.tr("No matching observations")).TextColor(t.TextMuted)
 		return
 	}
-	s.offset = max(0, min(s.offset, ((len(rows)-1)/20)*20))
 	ui.Row(c).Gap(8).Children(func() {
-		if ui.Button(c, a.tr("Newer")).Disabled(s.offset == 0).Clicked() {
-			s.offset -= 20
+		locked := a.storageBusy() || s.loading
+		if ui.Button(c, a.tr("Newer")).Disabled(locked || s.offset == 0).Clicked() {
+			s.offset -= evidencePageSize
+			s.selected = 0
+			a.loadEvidencePage()
 		}
-		if ui.Button(c, a.tr("Older")).Disabled(s.offset+20 >= len(rows)).Clicked() {
-			s.offset += 20
+		if ui.Button(c, a.tr("Older")).Disabled(locked || s.offset+evidencePageSize >= s.matched).Clicked() {
+			s.offset += evidencePageSize
+			s.selected = 0
+			a.loadEvidencePage()
 		}
-		ui.Textf(c, "%d–%d / %d", s.offset+1, min(s.offset+20, len(rows)), len(rows)).FontSize(11)
+		if !s.loading {
+			ui.Textf(c, "%d–%d / %d", s.offset+1, s.offset+s.visible, s.matched).FontSize(11)
+		}
 		ui.Spacer(c)
-		if ui.Button(c, a.tr("A/B comparison")).Clicked() {
+		if ui.Button(c, a.tr("A/B comparison")).Disabled(s.loading).Clicked() {
 			s.tab = 2
+			s.scroll.Y = 0
 		}
 	})
+	if s.loading {
+		return
+	}
 	ui.Column(c).Gap(0).Border(1, t.Border).Radius(cardRadius).Background(t.Surface).Children(func() {
-		for _, r := range rows[s.offset:min(s.offset+20, len(rows))] {
-			ui.Column(c.Key(fmt.Sprintf("related-%d", r.ID))).Padding(9).Gap(5).Children(func() {
+		for _, r := range s.records[:s.visible] {
+			row := ui.Column(c.Key(fmt.Sprintf("related-%d", r.ID))).Padding(9).Gap(5)
+			if s.reveal == r.ID {
+				row.ScrollIntoView()
+				s.reveal = 0
+			}
+			row.Children(func() {
 				ui.Row(c).Gap(7).Wrap().Children(func() {
 					ui.Text(c, a.tr(r.Kind)+" · "+r.Target).Grow(1).MinWidth(0).SingleLine().Tooltip(r.Target).FontSize(12).Bold()
-					a.statusText(c, r.State)
+					a.observationStatus(c, r)
 					if ui.Button(c, "A").Tooltip(a.tr("Set baseline")).Disabled(s.baseline == r.ID).Clicked() {
 						s.baseline = r.ID
 						if s.candidate == r.ID {
@@ -434,7 +356,11 @@ func (a *workspace) relatedView(c *ui.Context) {
 							s.baseline = 0
 						}
 					}
-					if ui.Button(c, a.tr("Details")).Clicked() {
+					label := "Details"
+					if s.selected == r.ID {
+						label = "Hide"
+					}
+					if ui.Button(c, a.tr(label)).Clicked() {
 						if s.selected == r.ID {
 							s.selected = 0
 						} else {
@@ -442,11 +368,16 @@ func (a *workspace) relatedView(c *ui.Context) {
 						}
 					}
 				})
-				ui.Text(c, r.At.Local().Format("2006-01-02 15:04:05")+" · "+r.Route+" · "+recordTime(r)).FontSize(11).TextColor(t.TextMuted)
+				ui.Text(c, selectionID(r.ID)+" · "+a.observationStamp(r, "2006-01-02 15:04:05")+" · "+recordTime(r)).FontSize(11).TextColor(t.TextMuted)
 				if s.selected == r.ID {
 					a.detailPanel(c, fmt.Sprintf("related-detail-%d", r.ID), func() {
-						ui.Text(c, r.Note).FontSize(12)
-						ui.Text(c, r.Anomaly).FontSize(11)
+						a.recordFacts(c, r)
+						if r.Note != "" {
+							ui.Text(c, r.Note).FontSize(12)
+						}
+						if r.Anomaly != "" {
+							ui.Text(c, a.tr(r.Anomaly)).FontSize(11)
+						}
 						if ui.Button(c, a.tr("Copy summary")).Clicked() {
 							a.copyText(c, recordSummary(r))
 						}
@@ -457,6 +388,19 @@ func (a *workspace) relatedView(c *ui.Context) {
 		}
 	})
 }
+func (a *workspace) recordFacts(c *ui.Context, r journal.Record) {
+	var parts []string
+	if r.HTTPStatus > 0 {
+		parts = append(parts, fmt.Sprintf(a.tr("HTTP status %d"), r.HTTPStatus))
+	}
+	if r.Attempts > 0 {
+		parts = append(parts, fmt.Sprintf(a.tr("%d/%d successes"), r.Success, r.Attempts))
+	}
+	if len(parts) > 0 {
+		ui.Text(c, strings.Join(parts, " · ")).FontSize(11)
+	}
+}
+
 func recordTime(r journal.Record) string {
 	if r.LatencyMS == nil {
 		return "—"
@@ -464,7 +408,23 @@ func recordTime(r journal.Record) string {
 	return fmt.Sprintf("%.2f ms", *r.LatencyMS)
 }
 func recordSummary(r journal.Record) string {
-	return fmt.Sprintf("#%d %s | %s | %s | %s | %s\nDuration: %s; HTTP status: %s; successes: %d/%d\n%s\n%s", r.ID, r.At.Format(time.RFC3339Nano), r.Kind, r.Target, r.Route, r.State, recordTime(r), httpStatusText(r.HTTPStatus), r.Success, r.Attempts, r.Note, r.Anomaly)
+	lines := []string{
+		fmt.Sprintf("#%d %s | %s | %s | %s | %s", r.ID, r.At.Format(time.RFC3339Nano), r.Kind, r.Target, r.Route, r.State),
+		"Duration: " + recordTime(r),
+	}
+	if r.HTTPStatus > 0 {
+		lines = append(lines, fmt.Sprintf("HTTP status: %d", r.HTTPStatus))
+	}
+	if r.Attempts > 0 {
+		lines = append(lines, fmt.Sprintf("successes: %d/%d", r.Success, r.Attempts))
+	}
+	if r.Note != "" {
+		lines = append(lines, r.Note)
+	}
+	if r.Anomaly != "" {
+		lines = append(lines, r.Anomaly)
+	}
+	return strings.Join(lines, "\n")
 }
 func comparableRecords(a, b journal.Record) bool {
 	if a.ID <= 0 || b.ID <= 0 || a.ID == b.ID || a.Kind != b.Kind || a.Target != b.Target || a.Route != b.Route || a.TaskID != b.TaskID || a.State != "OK" || b.State != "OK" || a.LatencyMS == nil || b.LatencyMS == nil {
@@ -500,11 +460,11 @@ func (a *workspace) historyCompare(c *ui.Context) {
 					ui.Text(c, a.tr("Not selected")).TextColor(t.TextMuted)
 					return
 				}
-				ui.Text(c, r.Kind+" · "+r.Target).FontSize(12)
-				ui.Text(c, r.At.Local().Format("2006-01-02 15:04:05")+" · "+r.Route).FontSize(11).TextColor(t.TextMuted)
+				ui.Text(c, a.tr(r.Kind)+" · "+r.Target).FontSize(12)
+				ui.Text(c, selectionID(r.ID)+" · "+a.observationStamp(*r, "2006-01-02 15:04:05")).FontSize(11).TextColor(t.TextMuted)
 				a.statusText(c, r.State)
 				ui.Text(c, recordTime(*r)).FontSize(20).Bold()
-				ui.Textf(c, a.tr("HTTP status %s · %d/%d successes"), httpStatusText(r.HTTPStatus), r.Success, r.Attempts).FontSize(11)
+				a.recordFacts(c, *r)
 				ui.Text(c, r.Note).FontSize(11).TextColor(t.TextMuted)
 			})
 		}

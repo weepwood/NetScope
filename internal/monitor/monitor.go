@@ -179,6 +179,9 @@ func (s *Scheduler) Tick(now time.Time, tasks []journal.Task, manualBusy bool, s
 				s.PauseAll()
 				return e
 			}
+			// Admission to the SQLite queue is not a commit. Let the next
+			// pulse recheck pending writes before starting another task.
+			return nil
 		default:
 			return nil
 		}

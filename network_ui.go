@@ -14,6 +14,8 @@ import (
 	"netscope/internal/networklab"
 )
 
+const nativeRouteAvailable = runtime.GOOS != "windows"
+
 type networkEvent struct {
 	round    *network.RouteRound
 	route    *network.RouteReport
@@ -55,6 +57,11 @@ type networkState struct {
 	labRunning                          bool
 }
 
+func (s *networkState) revokeTransfer() {
+	s.authorized = false
+	s.authorizedConfig = network.TransferConfig{}
+}
+
 func (s *networkState) config() network.TransferConfig {
 	return network.TransferConfig{Mode: []string{"Download", "Upload", "Stability"}[s.mode], Target: s.target, Proxy: s.proxy, Family: []string{"Auto", "IPv4", "IPv6", "Compare"}[s.family], Compare: s.compare, Limit: int64([]int{1, 4, 16}[s.size]) * network.MiB, Seconds: []int{5, 15, 30}[s.seconds]}
 }
@@ -87,7 +94,7 @@ func (s *networkState) start(page int) {
 			validate = network.ValidateRouteSeries
 		}
 		if s.nativeRoute {
-			if runtime.GOOS == "windows" {
+			if !nativeRouteAvailable {
 				s.message[0] = "Native raw-socket route tracing is disabled on Windows; use system tracert."
 				return
 			}
@@ -125,7 +132,7 @@ func (s *networkState) start(page int) {
 			s.message[1] = "Confirm that the endpoint permits this transfer"
 			return
 		}
-		s.authorized = false
+		s.revokeTransfer()
 		s.transfers = nil
 		s.points = map[string][]network.Point{}
 		s.labels = nil
@@ -226,13 +233,19 @@ func (a *workspace) collectNetwork() {
 				}
 			}
 			if e.done {
+				outcome := taskResult(e.err, s.finalState())
+				a.receipt(s.page, outcome)
 				s.labRunning = false
 				s.busy = false
 				s.canceling = false
 				s.cancel = nil
 				s.events = nil
-				if e.err != nil {
+				if outcome == "Task canceled" {
+					s.message[s.page-11] = outcome
+				} else if e.err != nil {
 					s.message[s.page-11] = e.err.Error()
+				} else if outcome != "Task finished" {
+					s.message[s.page-11] = outcome
 				} else {
 					s.message[s.page-11] = "Observation finished"
 				}
@@ -294,10 +307,11 @@ func (a *workspace) routeView(c *ui.Context) {
 	s := &a.network
 	t := c.Theme()
 	locked := a.anyBusy()
-	ui.Scroll(c.Key("route-scroll")).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
+	reader := &a.readers[11]
+	ui.Scroll(c.Key("route-scroll")).TrackScroll(&reader.scroll).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
 		ui.Column(c).Padding(14).Gap(10).Radius(9).Border(1, t.Border).Background(t.Surface).Children(func() {
 			ui.Text(c, a.tr("ROUTE TARGET")).FontSize(11).Bold().TextColor(t.TextMuted)
-			ui.Checkbox(c.Key("native-route"), &s.nativeRoute, a.tr("Native ICMP route")).Disabled(locked || runtime.GOOS == "windows")
+			ui.Checkbox(c.Key("native-route"), &s.nativeRoute, a.tr("Native ICMP route")).Disabled(locked || !nativeRouteAvailable)
 			ui.Row(c).Gap(8).Children(func() {
 				ui.TextInput(c.Key("route-host"), &s.routeHost).Label(a.tr("Route target")).Placeholder(a.tr("Hostname or IP")).Grow(1).MaxLength(253).Disabled(locked)
 				a.networkActions(c, 11, "Trace route")
@@ -319,7 +333,7 @@ func (a *workspace) routeView(c *ui.Context) {
 			if s.routeRounds == 3 {
 				s.routeHops = 0
 			}
-			if runtime.GOOS == "windows" {
+			if !nativeRouteAvailable {
 				ui.Text(c, a.tr("Windows uses tracert.exe: three probes per hop, 500 ms per-probe timeout, 60 s overall (120 s for 10-round mode). Slow routes may finish fewer rounds; native raw-socket tracing is disabled.")).FontSize(11).TextColor(t.TextMuted)
 			} else if s.nativeRoute {
 				ui.Text(c, a.tr("Native ICMP: up to 100 hop probes, 120 s overall; no privilege escalation.")).FontSize(11).TextColor(t.TextMuted)
@@ -333,14 +347,14 @@ func (a *workspace) routeView(c *ui.Context) {
 		})
 		if s.route != nil {
 			r := s.route
-			ui.Textf(c, a.tr("%s · %s · %s · %s"), r.Target, r.Address, a.tr(r.Family), a.tr(r.State)).FontSize(14).Bold()
-			ui.Text(c, r.Detail).FontSize(12).TextColor(t.TextMuted)
+			reader.mark(ui.Textf(c, a.tr("%s · %s · %s · %s"), r.Target, r.Address, a.tr(r.Family), a.tr(r.State))).FontSize(14).Bold()
+			ui.Text(c, a.tr(r.Detail)).FontSize(12).TextColor(t.TextMuted)
 		}
 		if len(s.rounds) == 0 {
 			ui.Text(c, a.tr("No route observations yet.")).TextColor(t.TextMuted)
 			return
 		}
-		ui.Textf(c, a.tr("Route observations · %d round(s)"), len(s.rounds)).FontSize(16).Bold()
+		reader.mark(ui.Textf(c, a.tr("Route observations · %d round(s)"), len(s.rounds))).FontSize(16).Bold()
 		ui.Text(c, a.tr("Per-TTL response counts, not forwarding loss. Alternate addresses may represent different paths; no topology inference.")).FontSize(11).TextColor(t.TextMuted)
 		hops := network.Aggregate(s.rounds)
 		top := 1.0
@@ -424,7 +438,8 @@ func (a *workspace) transferView(c *ui.Context) {
 	s := &a.network
 	t := c.Theme()
 	locked := a.anyBusy()
-	ui.Scroll(c.Key("transfer-scroll")).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
+	reader := &a.readers[12]
+	ui.Scroll(c.Key("transfer-scroll")).TrackScroll(&reader.scroll).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
 		ui.Column(c).Padding(14).Gap(10).Background(t.Surface).Border(1, t.Border).Radius(cardRadius).Children(func() {
 			ui.Segmented(c.Key("transfer-mode"), &s.mode, a.tr("Download"), a.tr("Upload"), a.tr("Stability")).Disabled(locked)
 			ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
@@ -451,7 +466,7 @@ func (a *workspace) transferView(c *ui.Context) {
 			})
 			cfg := s.config()
 			if s.authorized && s.authorizedConfig != cfg {
-				s.authorized = false
+				s.revokeTransfer()
 			}
 			budget := network.Budget(cfg)
 			if budget > 0 {
@@ -470,8 +485,12 @@ func (a *workspace) transferView(c *ui.Context) {
 				ui.Text(c, a.tr("Selected IP family applies to the client-to-proxy hop, not proxy-to-origin.")).FontSize(11).TextColor(t.TextMuted)
 			}
 			ui.Row(c).Gap(8).Wrap().Children(func() {
-				if ui.Checkbox(c.Key("transfer-authorized"), &s.authorized, a.tr("I authorize this endpoint and traffic budget")).Disabled(locked || budget == 0).Changed() && s.authorized {
-					s.authorizedConfig = cfg
+				if ui.Checkbox(c.Key("transfer-authorized"), &s.authorized, a.tr("I authorize this endpoint and traffic budget")).Disabled(locked || budget == 0).Changed() {
+					if s.authorized {
+						s.authorizedConfig = cfg
+					} else {
+						s.revokeTransfer()
+					}
 				}
 				ui.Spacer(c)
 				a.networkActions(c, 12, "Start bounded test")
@@ -483,7 +502,7 @@ func (a *workspace) transferView(c *ui.Context) {
 			a.speedChart(c)
 		}
 		for i, r := range s.transfers {
-			ui.Column(c.Key(fmt.Sprintf("transfer-%d", i))).Padding(12).Gap(6).Border(1, t.Border).Radius(cardRadius).Background(t.Surface).Children(func() {
+			reader.mark(ui.Column(c.Key(fmt.Sprintf("transfer-%d", i)))).Padding(12).Gap(6).Border(1, t.Border).Radius(cardRadius).Background(t.Surface).Children(func() {
 				ui.Textf(c, a.tr("%s · %s · %s"), a.tr(r.Mode), a.tr(r.Route), a.tr(r.Family)).FontSize(14).Bold()
 				ui.Text(c, r.Target).FontSize(11).TextColor(t.TextMuted)
 				ui.Textf(c, a.tr("%s · HTTP %d · %s"), a.tr(r.State), r.Status, r.HTTPVersion).FontSize(12)
@@ -496,7 +515,7 @@ func (a *workspace) transferView(c *ui.Context) {
 					ui.Text(c, speed).FontSize(16).Bold()
 					ui.Text(c, ms(r.Total)+" total").FontSize(12).TextColor(t.TextMuted)
 				})
-				ui.Text(c, r.Detail).FontSize(12).TextColor(t.TextMuted)
+				ui.Text(c, a.tr(r.Detail)).FontSize(12).TextColor(t.TextMuted)
 				if r.Peer != "" {
 					ui.Text(c, a.tr("Transport peer: ")+r.Peer).FontSize(11).TextColor(t.TextMuted)
 				}
@@ -549,7 +568,7 @@ func (a *workspace) transferView(c *ui.Context) {
 			})
 			if s.labReport != nil {
 				r := s.labReport
-				ui.Divider(c)
+				reader.mark(ui.Divider(c))
 				ui.Row(c).Gap(8).Children(func() {
 					ui.Text(c, a.tr(r.Protocol.State)).Bold()
 					ui.Spacer(c)
@@ -598,7 +617,7 @@ func (a *workspace) speedChart(c *ui.Context) {
 		}
 	}
 	top = niceTop(top, 0.001)
-	ui.Column(c).Padding(12).Gap(7).Background(t.Surface).Border(1, t.Border).Radius(cardRadius).Children(func() {
+	a.readers[12].mark(ui.Column(c)).Padding(12).Gap(7).Background(t.Surface).Border(1, t.Border).Radius(cardRadius).Children(func() {
 		ui.Text(c, a.tr("Application throughput")).FontSize(16).Bold()
 		ui.Textf(c, a.tr("0–%s Mbps · %.2f s payload observation"), axisValue(top, top), seconds).FontSize(11).TextColor(t.TextMuted)
 		a.chartWindowControls(c, "speed-window", &s.speedWindow)
@@ -696,7 +715,8 @@ func (a *workspace) speedChart(c *ui.Context) {
 func (a *workspace) ipView(c *ui.Context) {
 	s := &a.network
 	t := c.Theme()
-	ui.Scroll(c.Key("ip-scroll")).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
+	reader := &a.readers[13]
+	ui.Scroll(c.Key("ip-scroll")).TrackScroll(&reader.scroll).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
 		ui.Row(c).Children(func() {
 			ui.Text(c, a.tr("Local interfaces")).FontSize(16).Bold()
 			ui.Spacer(c)
@@ -722,13 +742,13 @@ func (a *workspace) ipView(c *ui.Context) {
 		})
 		if s.ip != nil {
 			v := s.ip
-			ui.Text(c, a.tr(v.State)+" · "+v.Provider).FontSize(12).Bold()
+			reader.mark(ui.Text(c, a.tr(v.State)+" · "+v.Provider)).FontSize(12).Bold()
 			ui.Text(c, "IP: "+v.IP).FontSize(16).Bold()
-			ui.Text(c, "ASN: "+v.ASN+" · Organization: "+v.Organization).FontSize(12)
-			ui.Text(c, v.Detail).FontSize(11).TextColor(t.TextMuted)
+			ui.Textf(c, a.tr("ASN %s · Organization %s"), v.ASN, v.Organization).FontSize(12)
+			ui.Text(c, a.tr(v.Detail)).FontSize(11).TextColor(t.TextMuted)
 		}
 		for i, v := range s.local {
-			ui.Row(c.Key(fmt.Sprintf("local-%d", i))).Gap(8).AlignItems(ui.Center).Children(func() {
+			reader.mark(ui.Row(c.Key(fmt.Sprintf("local-%d", i)))).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, v.Interface).Width(85).Bold().FontSize(12)
 				ui.Text(c, v.IP).Grow(1).MinWidth(0).FontSize(12).SingleLine().Tooltip(v.IP)
 				ui.Text(c, v.Family).FontSize(11).TextColor(t.TextMuted)

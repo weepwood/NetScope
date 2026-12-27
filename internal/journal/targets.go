@@ -2,7 +2,6 @@ package journal
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"net"
 	"net/url"
@@ -10,6 +9,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/mattn/go-sqlite3"
 	"netscope/internal/probe"
 )
 
@@ -61,11 +61,7 @@ func validatePreset(p TargetPreset) error {
 	return nil
 }
 
-type presetQuery interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}
-
-func readPresets(ctx context.Context, q presetQuery) ([]TargetPreset, error) {
+func readPresets(ctx context.Context, q dbQuery) ([]TargetPreset, error) {
 	rows, e := q.QueryContext(ctx, "SELECT id,name,origin,family,deadline FROM target_presets ORDER BY id DESC LIMIT ?", MaxTargets+1)
 	if e != nil {
 		return nil, e
@@ -88,15 +84,31 @@ func readPresets(ctx context.Context, q presetQuery) ([]TargetPreset, error) {
 	return out, rows.Err()
 }
 func (s *Store) Presets(ctx context.Context) ([]TargetPreset, error) { return readPresets(ctx, s.db) }
-func (s *Store) AddPreset(ctx context.Context, p TargetPreset) (int64, error) {
+
+var ErrPresetExists = errors.New("a preset with this origin, family and deadline already exists")
+
+func presetError(err error) error {
+	var dbError sqlite3.Error
+	if errors.As(err, &dbError) && dbError.ExtendedCode == sqlite3.ErrConstraintUnique {
+		return ErrPresetExists
+	}
+	return err
+}
+
+func canonicalPreset(p TargetPreset) (TargetPreset, error) {
 	p.Name = strings.TrimSpace(p.Name)
 	var e error
 	p.Origin, e = NormalizeOrigin(p.Origin)
 	if e != nil {
-		return 0, e
+		return TargetPreset{}, e
 	}
+	return p, validatePreset(p)
+}
+
+func (s *Store) AddPreset(ctx context.Context, p TargetPreset) (int64, error) {
 	p.ID = 1
-	if e = validatePreset(p); e != nil {
+	p, e := canonicalPreset(p)
+	if e != nil {
 		return 0, e
 	}
 	tx, e := s.db.BeginTx(ctx, nil)
@@ -113,15 +125,11 @@ func (s *Store) AddPreset(ctx context.Context, p TargetPreset) (int64, error) {
 	}
 	result, e := tx.ExecContext(ctx, "INSERT INTO target_presets(name,origin,family,deadline) VALUES(?,?,?,?)", p.Name, p.Origin, p.Family, p.Deadline)
 	if e != nil {
-		return 0, e
+		return 0, presetError(e)
 	}
 	id, e := result.LastInsertId()
 	if e != nil {
 		return 0, e
 	}
 	return id, tx.Commit()
-}
-func (s *Store) DeletePreset(ctx context.Context, id int64) error {
-	_, e := s.db.ExecContext(ctx, "DELETE FROM target_presets WHERE id=?", id)
-	return e
 }

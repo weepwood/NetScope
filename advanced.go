@@ -17,6 +17,11 @@ type advancedForm struct {
 	http3                                  bool
 	deadline                               int
 }
+
+func (f *advancedForm) clearSignIn() {
+	f.user, f.password = "", ""
+}
+
 type liveEvent struct {
 	route string
 	event protocol.Event
@@ -95,8 +100,7 @@ func (s *advancedState) start(page int) {
 		v.message = err.Error()
 		return
 	}
-	// Do not keep passwords or user-entered message payload after launching the job.
-	f.password = ""
+	f.clearSignIn()
 	f.message = ""
 	prev := v.reports
 	*v = advancedResult{}
@@ -122,9 +126,9 @@ func (s *advancedState) stop() {
 		s.cancel()
 	}
 }
-func (s *advancedState) collect() {
+func (s *advancedState) collect() string {
 	if !s.busy {
-		return
+		return ""
 	}
 	v := &s.results[s.page-5]
 	for {
@@ -147,15 +151,25 @@ func (s *advancedState) collect() {
 				s.canceling = false
 				s.cancel = nil
 				s.events = nil
-				if e.err != nil {
+				state := ""
+				for i := range v.reports {
+					r := &v.reports[i]
+					state = addOutcome(state, r.State, r.Status)
+				}
+				label := taskResult(e.err, state)
+				if label == "Task canceled" {
+					v.message = label
+				} else if e.err != nil {
 					v.message = e.err.Error()
+				} else if label != "Task finished" {
+					v.message = label
 				} else {
 					v.message = "Observation finished; inspect individual results."
 				}
-				return
+				return label
 			}
 		default:
-			return
+			return ""
 		}
 	}
 }
@@ -165,7 +179,8 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 	v := &s.results[page-5]
 	t := c.Theme()
 	locked := a.anyBusy() || a.closing
-	ui.Scroll(c.Key(fmt.Sprintf("advanced-%d", page))).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
+	reader := &a.readers[page]
+	ui.Scroll(c.Key(fmt.Sprintf("advanced-%d", page))).TrackScroll(&reader.scroll).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
 		ui.Column(c).Background(t.Surface).Border(1, t.Border).Radius(10).Padding(14).Gap(10).Children(func() {
 			label := "TARGET URL · GET"
 			placeholder := "https://example.com/path"
@@ -183,20 +198,23 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 			}
 			ui.Text(c, a.tr(label)).FontSize(11).Bold().TextColor(t.TextMuted)
 			ui.Row(c).Gap(8).Children(func() {
-				submitted := ui.TextInput(c.Key("advanced-target"), &f.target).Label(a.tr("Protocol target")).Placeholder(placeholder).Grow(1).MaxLength(4096).Disabled(locked).Submitted()
+				target := ui.TextInput(c.Key("advanced-target"), &f.target).Label(a.tr("Protocol target")).Placeholder(placeholder).Grow(1).MaxLength(4096).Disabled(locked)
+				if target.Changed() && page == 9 && f.message != "" {
+					f.message = ""
+					v.message = "Message draft cleared after the endpoint changed"
+				}
 				if s.busy && s.page == page {
 					if ui.Button(c, a.tr("Cancel observation")).Disabled(s.canceling).Clicked() {
 						s.stop()
 					}
-				} else if ui.PrimaryButton(c, a.tr("Run observation")).Disabled(locked).Clicked() || submitted && !locked {
+				} else if ui.PrimaryButton(c, a.tr("Run observation")).Disabled(locked).Clicked() || target.Submitted() && !locked {
 					s.start(page)
 				}
 			})
 			if page == 5 {
 				if ui.Checkbox(c.Key("http3"), &f.http3, a.tr("HTTP/3 only (QUIC)")).Disabled(locked).Changed() && f.http3 {
 					f.proxy = ""
-					f.user = ""
-					f.password = ""
+					f.clearSignIn()
 					f.compare = false
 					f.auth = false
 					f.localDNS = false
@@ -206,10 +224,14 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 			}
 			if page != 6 && !(page == 5 && f.http3) {
 				ui.Text(c, a.tr("PROXY (optional except Proxy Inspector)")).FontSize(11).Bold().TextColor(t.TextMuted)
-				ui.TextInput(c.Key("proxy"), &f.proxy).Label(a.tr("Proxy endpoint")).Placeholder(a.tr("http://127.0.0.1:8080 · socks5://127.0.0.1:1080")).MaxLength(256).Disabled(locked)
+				if ui.TextInput(c.Key("proxy"), &f.proxy).Label(a.tr("Proxy endpoint")).Placeholder(a.tr("http://127.0.0.1:8080 · socks5://127.0.0.1:1080")).MaxLength(256).Disabled(locked).Changed() {
+					f.clearSignIn()
+				}
 				ui.Row(c).Gap(12).Wrap().Children(func() {
 					ui.Checkbox(c.Key("compare"), &f.compare, a.tr("Compare direct + proxy")).Disabled(locked)
-					ui.Checkbox(c.Key("auth"), &f.auth, a.tr("Proxy credentials")).Disabled(locked)
+					if ui.Checkbox(c.Key("auth"), &f.auth, a.tr("Proxy credentials")).Disabled(locked).Changed() && !f.auth {
+						f.clearSignIn()
+					}
 					if strings.HasPrefix(strings.ToLower(strings.TrimSpace(f.proxy)), "socks5://") || strings.HasPrefix(strings.ToLower(strings.TrimSpace(f.proxy)), "socks5h://") {
 						ui.Checkbox(c.Key("local-dns"), &f.localDNS, a.tr("Resolve target locally")).Disabled(locked)
 					} else if !locked {
@@ -221,7 +243,7 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 						ui.TextInput(c.Key("username"), &f.user).Label(a.tr("Proxy username")).Placeholder(a.tr("Username")).Grow(1).MaxLength(255).Disabled(locked)
 						ui.TextInput(c.Key("password"), &f.password).Label(a.tr("Proxy password")).Placeholder(a.tr("Password")).Password().Grow(1).MaxLength(255).Disabled(locked)
 					})
-					ui.Text(c, a.tr("HTTP and SOCKS5 proxy authentication is not encrypted on the proxy hop. Password clears on run.")).FontSize(11).TextColor(t.TextMuted)
+					ui.Text(c, a.tr("HTTP and SOCKS5 proxy sign-in is unencrypted. Credentials clear on run, proxy edit or leaving this page.")).FontSize(11).TextColor(t.TextMuted)
 				}
 			}
 			if page == 9 {
@@ -265,7 +287,7 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 			}
 		})
 		if s.busy && s.page == page && len(v.live) > 0 {
-			ui.Text(c, a.tr("Live stream metadata")).FontSize(16).Bold()
+			reader.mark(ui.Text(c, a.tr("Live stream metadata"))).FontSize(16).Bold()
 			for i, e := range v.live {
 				ui.Row(c.Key(fmt.Sprintf("live-%d", i))).Gap(10).Children(func() {
 					ui.Text(c, e.route).Grow(1).SingleLine().FontSize(11)
@@ -284,7 +306,7 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 			return
 		}
 		v.selected = selectedIndex(v.selected, len(v.reports))
-		ui.Row(c).Gap(8).Children(func() {
+		reader.mark(ui.Row(c)).Gap(8).Children(func() {
 			ui.Text(c, a.tr("Observations")).FontSize(16).Bold()
 			ui.Spacer(c)
 			if ui.Button(c, a.tr("Copy selected report")).Clicked() {
@@ -302,11 +324,14 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 				}
 				row.Children(func() {
 					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-						ui.Textf(c, a.tr("%s · request %d"), r.Route, r.Request).Bold().FontSize(12).SingleLine()
+						ui.Textf(c, a.tr("%s · request %d"), a.tr(r.Route), r.Request).Bold().FontSize(12).SingleLine()
 						ui.Textf(c, a.tr("%s · %s"), a.tr(r.State), r.HTTPVersion).FontSize(11).TextColor(t.TextMuted)
 					})
 					if r.Status > 0 {
-						ui.Textf(c, a.tr("%d"), r.Status).Width(32).FontSize(12).Bold()
+						code := ui.Textf(c, a.tr("%d"), r.Status).Width(32).FontSize(12).Bold()
+						if r.Status >= 400 {
+							code.TextColor(t.Warning).Tooltip(fmt.Sprintf(a.tr("HTTP %d is an error response."), r.Status))
+						}
 					}
 					ui.Text(c, ms(r.Total)).Width(86).FontSize(11).FontFeatures("tnum")
 					if v.selected == i {
@@ -330,16 +355,18 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 func (a *workspace) protocolReport(c *ui.Context, r protocol.Report) {
 	t := c.Theme()
 	ui.Row(c).Gap(8).Children(func() {
-		ui.Textf(c, a.tr("%s · %s"), r.Target, r.Route).Grow(1).MinWidth(0).FontSize(12).TextColor(t.TextMuted)
+		ui.Textf(c, a.tr("%s · %s"), r.Target, a.tr(r.Route)).Grow(1).MinWidth(0).FontSize(12).TextColor(t.TextMuted)
 		if ui.Button(c, a.tr("Related evidence")).Clicked() {
 			a.openAnalysis(string(r.Mode), r.Target)
 		}
 	})
 	if r.Error != "" {
-		ui.Text(c, r.Error).FontSize(13).Bold()
+		ui.Text(c, a.protocolMessage(r.Error)).FontSize(13).Bold().TextColor(t.Danger)
+	} else if r.Status >= 400 {
+		ui.Textf(c, a.tr("HTTP %d is an error response."), r.Status).FontSize(13).Bold().TextColor(t.Warning)
 	}
 	if r.Limit != "" {
-		ui.Text(c, r.Limit).FontSize(12).TextColor(t.TextMuted)
+		ui.Text(c, a.protocolMessage(r.Limit)).FontSize(12).TextColor(t.TextMuted)
 	}
 	elapsed := "—"
 	if r.HasFirstByte {
@@ -371,7 +398,7 @@ func (a *workspace) protocolReport(c *ui.Context, r protocol.Report) {
 					version = "—"
 				}
 			}
-			metrics = []struct{ label, value string }{{"TOTAL", ms(r.Total)}, {"TLS VERSION", version}, {"ALPN", alpn}, {"CERTIFICATE", verification}}
+			metrics = []struct{ label, value string }{{"TOTAL", ms(r.Total)}, {"TLS VERSION", version}, {"ALPN", alpn}, {"CERTIFICATE", a.tr(verification)}}
 		} else if r.Mode == protocol.SSE || r.Mode == protocol.WS {
 			firstEvent := "—"
 			if len(r.Events) > 0 {
@@ -382,7 +409,7 @@ func (a *workspace) protocolReport(c *ui.Context, r protocol.Report) {
 		for _, v := range metrics {
 			ui.Column(c.Key(v.label)).Grow(1).MinWidth(98).Padding(10).Gap(4).Radius(8).Background(t.Surface).Border(1, t.Border).Children(func() {
 				ui.Text(c, a.tr(v.label)).FontSize(10).TextColor(t.TextMuted)
-				ui.Text(c, a.tr(v.value)).Bold().FontSize(15).FontFeatures("tnum")
+				ui.Text(c, v.value).Bold().FontSize(15).FontFeatures("tnum")
 			})
 		}
 	})
@@ -423,7 +450,7 @@ func (a *workspace) protocolReport(c *ui.Context, r protocol.Report) {
 	}
 	ui.Column(c).Padding(12).Gap(6).Radius(9).Border(1, t.Border).Children(func() {
 		ui.Text(c, a.tr("Connection evidence")).Bold()
-		ui.Text(c, "DNS: "+r.DNSPosition).FontSize(12)
+		ui.Text(c, "DNS · "+a.tr(r.DNSPosition)).FontSize(12)
 		remote := r.Remote
 		if remote == "" {
 			remote = "—"
@@ -434,7 +461,7 @@ func (a *workspace) protocolReport(c *ui.Context, r protocol.Report) {
 			if r.Reused {
 				connection = "Reused"
 			}
-			ui.Textf(c, a.tr("%s · %s · idle %s"), r.HTTPVersion, connection, ms(r.IdleTime)).FontSize(12)
+			ui.Textf(c, a.tr("%s · %s · idle %s"), r.HTTPVersion, a.tr(connection), ms(r.IdleTime)).FontSize(12)
 		}
 		if r.ProxyCONNECT > 0 {
 			ui.Textf(c, a.tr("Proxy CONNECT: HTTP %d"), r.ProxyCONNECT).FontSize(12)
@@ -456,7 +483,7 @@ func (a *workspace) protocolReport(c *ui.Context, r protocol.Report) {
 	if len(r.Handshakes) > 1 {
 		ui.Text(c, a.tr("Observed TLS handshakes (transport order)")).FontSize(16).Bold()
 		for i, h := range r.Handshakes {
-			a.tlsDetails(c, fmt.Sprintf("Handshake %d", i+1), h)
+			a.tlsDetails(c, fmt.Sprintf(a.tr("Handshake %d"), i+1), h)
 		}
 	}
 }
@@ -503,7 +530,7 @@ func (a *workspace) waterfall(c *ui.Context, r protocol.Report) {
 					ui.Text(c, ms(sp.End-sp.Start)).Width(80).FontSize(11).FontFeatures("tnum")
 				})
 				if sp.Detail != "" {
-					ui.Text(c, a.tr(sp.State)+" · "+sp.Detail).FontSize(10).TextColor(muted)
+					ui.Text(c, a.tr(sp.State)+" · "+a.spanDetail(sp)).FontSize(10).TextColor(muted)
 				} else if sp.State != "OK" {
 					ui.Text(c, a.tr(sp.State)).FontSize(10).TextColor(muted)
 				}

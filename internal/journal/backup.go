@@ -2,20 +2,22 @@ package journal
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
-	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/url"
-	"netscope/internal/session"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"netscope/internal/session"
 )
 
 const maxBackupBytes = 128 << 20
@@ -69,7 +71,7 @@ func (b Snapshot) validate() error {
 		return e
 	}
 	tasks := map[int64]bool{}
-	records := map[int64]bool{}
+	records := make(map[int64]bool, len(b.Records))
 	for _, t := range b.Tasks {
 		if e := validateTask(t); e != nil {
 			return e
@@ -127,49 +129,29 @@ func (b Snapshot) validate() error {
 func (s *Store) snapshot(ctx context.Context) (Snapshot, error) {
 	// The application owns an instance lock. A read transaction ensures the
 	// snapshot is internally consistent even if another database client writes.
-	b := Snapshot{Schema: 4, Created: time.Now(), Preferences: DefaultPreferences()}
 	tx, e := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if e != nil {
-		return b, e
+		return Snapshot{}, e
 	}
 	defer tx.Rollback()
-	if e = tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='retention_days'").Scan(&b.Retention); e != nil {
+	b, e := readSnapshot(ctx, tx)
+	if e != nil {
+		return Snapshot{}, e
+	}
+	return b, tx.Commit()
+}
+
+func readSnapshot(ctx context.Context, tx *sql.Tx) (Snapshot, error) {
+	b := Snapshot{Schema: 4, Created: time.Now()}
+	if e := tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='retention_days'").Scan(&b.Retention); e != nil {
 		return b, e
 	}
-	rows, e := tx.QueryContext(ctx, "SELECT key,value FROM settings WHERE key IN ('language','theme','probe_count','deadline','save_history')")
+	var e error
+	b.Preferences, e = readPreferences(ctx, tx)
 	if e != nil {
 		return b, e
 	}
-	for rows.Next() {
-		var k string
-		var v int
-		if e = rows.Scan(&k, &v); e != nil {
-			rows.Close()
-			return b, e
-		}
-		switch k {
-		case "language":
-			b.Preferences.Language = v
-		case "theme":
-			b.Preferences.Theme = v
-		case "probe_count":
-			b.Preferences.ProbeCount = v
-		case "deadline":
-			b.Preferences.Deadline = v
-		case "save_history":
-			if v != 0 && v != 1 {
-				rows.Close()
-				return b, errors.New("invalid preference")
-			}
-			b.Preferences.SaveHistory = v == 1
-		}
-	}
-	e = rows.Err()
-	rows.Close()
-	if e != nil {
-		return b, e
-	}
-	rows, e = tx.QueryContext(ctx, "SELECT id,name,kind,target,interval_sec,slow_ms FROM tasks ORDER BY id LIMIT ?", MaxTasks+1)
+	rows, e := tx.QueryContext(ctx, "SELECT id,name,kind,target,interval_sec,slow_ms FROM tasks ORDER BY id LIMIT ?", MaxTasks+1)
 	if e != nil {
 		return b, e
 	}
@@ -186,17 +168,27 @@ func (s *Store) snapshot(ctx context.Context) (Snapshot, error) {
 	if e != nil {
 		return b, e
 	}
+	var count int
+	if e = tx.QueryRowContext(ctx, "SELECT count(*) FROM records").Scan(&count); e != nil {
+		return b, e
+	}
+	if count > MaxRecords {
+		return b, errors.New("too many records to back up")
+	}
+	if count > 0 {
+		b.Records = make([]Record, 0, count)
+	}
 	rows, e = tx.QueryContext(ctx, "SELECT "+columns+" FROM records ORDER BY id LIMIT ?", MaxRecords+1)
 	if e != nil {
 		return b, e
 	}
+	var d recordScanner
 	for rows.Next() {
-		r, e := scan(rows)
-		if e != nil {
+		b.Records = append(b.Records, Record{})
+		if e := d.scan(rows, &b.Records[len(b.Records)-1]); e != nil {
 			rows.Close()
 			return b, e
 		}
-		b.Records = append(b.Records, r)
 	}
 	e = rows.Err()
 	rows.Close()
@@ -214,89 +206,69 @@ func (s *Store) snapshot(ctx context.Context) (Snapshot, error) {
 	if e = b.validate(); e != nil {
 		return b, e
 	}
-	return b, tx.Commit()
+	return b, nil
 }
 func (s *Store) Backup(ctx context.Context) (string, error) {
+	return s.saveBackup(ctx, "netscope-")
+}
+
+func (s *Store) saveBackup(ctx context.Context, prefix string) (string, error) {
 	b, e := s.snapshot(ctx)
 	if e != nil {
 		return "", e
 	}
-	dir := filepath.Join(s.Dir, "backups")
-	if e = privateDir(dir); e != nil {
-		return "", e
-	}
-	f, e := os.CreateTemp(dir, "netscope-"+time.Now().Format("20060102-150405")+"-*.tmp")
-	if e != nil {
-		return "", e
-	}
-	path := f.Name()
-	defer os.Remove(path)
-	enc := json.NewEncoder(&backupWriter{ctx: ctx, w: f, left: maxBackupBytes})
-	if e = enc.Encode(b); e != nil {
-		f.Close()
-		return "", e
-	}
-	info, e := f.Stat()
-	if e != nil || info.Size() > maxBackupBytes {
-		f.Close()
-		return "", errors.New("backup exceeds size limit")
-	}
-	if e = f.Sync(); e != nil {
-		f.Close()
-		return "", e
-	}
-	if e = f.Close(); e != nil {
-		return "", e
-	}
-	final := strings.TrimSuffix(path, ".tmp") + ".json"
-	// The random temporary filename makes a collision unlikely; Link prevents overwrite.
-	if e = ctx.Err(); e != nil {
-		return "", e
-	}
-	if e = os.Link(path, final); e != nil {
-		return "", e
-	}
-	return final, nil
-}
-func (s *Store) Backups() ([]string, error) {
-	dir := filepath.Join(s.Dir, "backups")
-	if e := privateDir(dir); e != nil {
-		return nil, e
-	}
-	entries, e := os.ReadDir(dir)
-	if e != nil {
-		return nil, e
-	}
-	var names []string
-	for _, v := range entries {
-		if v.Type().IsRegular() && strings.HasPrefix(v.Name(), "netscope-") && strings.HasSuffix(v.Name(), ".json") {
-			names = append(names, v.Name())
-		}
-	}
-	sort.Sort(sort.Reverse(sort.StringSlice(names)))
-	if len(names) > 50 {
-		names = names[:50]
-	}
-	return names, nil
+	return writeLocalFile(ctx, filepath.Join(s.Dir, "backups"), prefix, "json", func(w io.Writer) error {
+		return encodeSnapshot(&backupWriter{ctx: ctx, w: w, left: maxBackupBytes}, b)
+	})
 }
 func (s *Store) loadBackup(name string) (Snapshot, error) {
-	return s.readBackup(context.Background(), name)
+	b, err := s.readBackup(context.Background(), name)
+	return b.Snapshot, err
 }
-func (s *Store) readBackup(ctx context.Context, name string) (Snapshot, error) {
-	var b Snapshot
-	if name == "" || filepath.Base(name) != name || !strings.HasPrefix(name, "netscope-") || !strings.HasSuffix(name, ".json") {
+
+type verifiedBackup struct {
+	Snapshot
+	digest [sha256.Size]byte
+}
+
+func (s *Store) readBackup(ctx context.Context, name string) (verifiedBackup, error) {
+	var b verifiedBackup
+	if err := ctx.Err(); err != nil {
+		return b, err
+	}
+	if !isBackupName(name) {
 		return b, errors.New("invalid backup selection")
 	}
 	dir := filepath.Join(s.Dir, "backups")
 	if e := privateDir(dir); e != nil {
 		return b, e
 	}
-	path := filepath.Join(dir, name)
+	return readVerifiedFile(ctx, filepath.Join(dir, name), nil)
+}
+
+// ImportBackup stores only the bytes that passed the normal restore checks.
+// The original file is opened once and never modified. A failed validation
+// cannot leave a visible backup or change any local database table.
+func (s *Store) ImportBackup(ctx context.Context, path string) (string, error) {
+	if !filepath.IsAbs(path) || !strings.EqualFold(filepath.Ext(path), ".json") {
+		return "", errors.New("choose a local JSON backup")
+	}
+	return writeLocalFile(ctx, filepath.Join(s.Dir, "backups"), importBackupPrefix, "json", func(w io.Writer) error {
+		_, err := readVerifiedFile(ctx, path, w)
+		return err
+	})
+}
+
+func readVerifiedFile(ctx context.Context, path string, dst io.Writer) (verifiedBackup, error) {
+	var b verifiedBackup
+	if err := ctx.Err(); err != nil {
+		return b, err
+	}
 	i, e := os.Lstat(path)
 	if e != nil {
 		return b, e
 	}
-	if !i.Mode().IsRegular() || i.Size() > maxBackupBytes {
+	if !i.Mode().IsRegular() || i.Size() <= 0 || i.Size() > maxBackupBytes {
 		return b, errors.New("invalid backup file")
 	}
 	f, e := os.Open(path)
@@ -304,26 +276,66 @@ func (s *Store) readBackup(ctx context.Context, name string) (Snapshot, error) {
 		return b, e
 	}
 	defer f.Close()
-	d := json.NewDecoder(io.LimitReader(&contextReader{ctx: ctx, r: f}, maxBackupBytes+1))
-	d.DisallowUnknownFields()
-	if e = decodeSnapshot(d, &b); e != nil {
+	opened, e := f.Stat()
+	if e != nil {
 		return b, e
 	}
-	if e = d.Decode(new(any)); e != io.EOF {
+	if !os.SameFile(i, opened) || !opened.Mode().IsRegular() || opened.Size() > maxBackupBytes {
+		return b, errors.New("backup file changed while opening")
+	}
+	// Identify exactly the bytes validated below, including trailing whitespace.
+	h := sha256.New()
+	reader := &io.LimitedReader{R: &contextReader{ctx: ctx, r: f}, N: maxBackupBytes + 1}
+	var sink io.Writer = h
+	if dst != nil {
+		sink = io.MultiWriter(h, dst)
+	}
+	d := jsontext.NewDecoder(io.TeeReader(reader, sink), storedJSONOptions)
+	if e = decodeSnapshot(d, &b.Snapshot); e != nil {
+		return b, e
+	}
+	if _, e = d.ReadToken(); e != io.EOF {
+		if ctx.Err() != nil {
+			return b, ctx.Err()
+		}
 		return b, errors.New("unexpected trailing backup data")
 	}
-
-	return b, b.validate()
+	if reader.N <= 0 || maxBackupBytes+1-reader.N != opened.Size() {
+		return b, errors.New("backup size changed while reading")
+	}
+	if e := b.validate(); e != nil {
+		return b, e
+	}
+	copy(b.digest[:], h.Sum(nil))
+	return b, ctx.Err()
 }
 
 // Restore replaces known tables transactionally after validating a logical backup.
 // A new pre-restore backup is mandatory. No arbitrary SQL or file replacement.
 func (s *Store) Restore(ctx context.Context, name string) (string, error) {
+	return s.restore(ctx, name, nil)
+}
+
+func (s *Store) restore(ctx context.Context, name string, preview *BackupPreview) (string, error) {
 	b, e := s.readBackup(ctx, name)
 	if e != nil {
 		return "", e
 	}
-	safety, e := s.Backup(ctx)
+	if preview != nil {
+		if b.digest != preview.digest {
+			return "", ErrBackupChanged
+		}
+		// Reject an already stale review without creating an extra file.
+		// The transaction below checks again after writing the safety copy.
+		fresh, err := b.preview(ctx, s.db, name, time.Now())
+		if err != nil {
+			return "", err
+		}
+		if fresh != *preview {
+			return "", ErrBackupChanged
+		}
+	}
+	safety, e := s.saveBackup(ctx, safetyBackupPrefix)
 	if e != nil {
 		return "", fmt.Errorf("pre-restore backup failed: %w", e)
 	}
@@ -332,6 +344,16 @@ func (s *Store) Restore(ctx context.Context, name string) (string, error) {
 		return safety, e
 	}
 	defer tx.Rollback()
+	now := time.Now()
+	if preview != nil {
+		fresh, err := b.preview(ctx, tx, name, now)
+		if err != nil {
+			return safety, err
+		}
+		if fresh != *preview {
+			return safety, ErrBackupChanged
+		}
+	}
 	if _, e = tx.ExecContext(ctx, "DELETE FROM records; DELETE FROM tasks;"); e != nil {
 		return safety, e
 	}
@@ -348,8 +370,13 @@ func (s *Store) Restore(ctx context.Context, name string) (string, error) {
 		}
 		maxTaskID = max(maxTaskID, t.ID)
 	}
+	stmt, e := tx.PrepareContext(ctx, "INSERT INTO records("+columns+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
+	if e != nil {
+		return safety, e
+	}
+	defer stmt.Close()
 	for _, r := range b.Records {
-		if _, e = tx.ExecContext(ctx, "INSERT INTO records(id,at_ms,kind,target,route,state,task_id,latency_ms,http_status,attempts,success,note,anomaly) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", r.ID, r.At.UnixMilli(), r.Kind, r.Target, r.Route, r.State, r.TaskID, r.LatencyMS, r.HTTPStatus, r.Attempts, r.Success, r.Note, r.Anomaly); e != nil {
+		if _, e = stmt.ExecContext(ctx, r.ID, r.At.UnixMilli(), r.Kind, r.Target, r.Route, r.State, r.TaskID, r.LatencyMS, r.HTTPStatus, r.Attempts, r.Success, r.Note, r.Anomaly); e != nil {
 			return safety, e
 		}
 		maxTaskID = max(maxTaskID, r.TaskID)
@@ -384,11 +411,8 @@ func (s *Store) Restore(ctx context.Context, name string) (string, error) {
 			}
 		}
 	}
-	if e = pruneSessions(ctx, tx, time.Now()); e != nil {
-		return safety, e
-	}
-
-	return safety, tx.Commit()
+	_, e = pruneAndCommit(ctx, tx, now)
+	return safety, e
 }
 
 type backupWriter struct {
@@ -420,63 +444,67 @@ func (r *contextReader) Read(p []byte) (int, error) {
 	}
 	return r.r.Read(p)
 }
-func decodeArray[T any](d *json.Decoder, limit int) ([]T, error) {
-	t, e := d.Token()
+func decodeArray[T any](d *jsontext.Decoder, limit int) ([]T, error) {
+	t, e := d.ReadToken()
 	if e != nil {
 		return nil, e
 	}
-	if t == nil {
+	if t.Kind() == jsontext.KindNull {
 		return nil, nil
 	}
-	if t != json.Delim('[') {
+	if t.Kind() != jsontext.KindBeginArray {
 		return nil, errors.New("invalid backup array")
 	}
 	var out []T
-	for d.More() {
+	for d.PeekKind() != jsontext.KindEndArray {
 		if len(out) >= limit {
-			return nil, errors.New("backup array exceeds limit")
+			return nil, errArrayLimit
 		}
-		var v T
-		if e = d.Decode(&v); e != nil {
+		if len(out) == cap(out) {
+			next := make([]T, len(out), min(limit, max(4, 2*len(out))))
+			copy(next, out)
+			out = next
+		}
+		out = out[:len(out)+1]
+		if e = jsonv2.UnmarshalDecode(d, &out[len(out)-1]); e != nil {
 			return nil, e
 		}
-		out = append(out, v)
 	}
-	t, e = d.Token()
-	if e != nil || t != json.Delim(']') {
+	t, e = d.ReadToken()
+	if e != nil || t.Kind() != jsontext.KindEndArray {
 		return nil, errors.New("invalid backup array ending")
 	}
 	return out, nil
 }
-func decodeSnapshot(d *json.Decoder, b *Snapshot) error {
-	t, e := d.Token()
-	if e != nil || t != json.Delim('{') {
+func decodeSnapshot(d *jsontext.Decoder, b *Snapshot) error {
+	t, e := d.ReadToken()
+	if e != nil || t.Kind() != jsontext.KindBeginObject {
 		return errors.New("invalid backup object")
 	}
 	seen := map[string]bool{}
-	for d.More() {
-		tok, e := d.Token()
+	for d.PeekKind() != jsontext.KindEndObject {
+		tok, e := d.ReadToken()
 		if e != nil {
 			return e
 		}
-		key, ok := tok.(string)
-		if !ok || seen[key] {
+		key := tok.String()
+		if tok.Kind() != jsontext.KindString || seen[key] {
 			return errors.New("duplicate or invalid backup field")
 		}
 		seen[key] = true
 		switch key {
 		case "Schema":
-			e = d.Decode(&b.Schema)
+			e = jsonv2.UnmarshalDecode(d, &b.Schema)
 		case "Created":
-			e = d.Decode(&b.Created)
+			e = jsonv2.UnmarshalDecode(d, &b.Created)
 		case "Retention":
-			e = d.Decode(&b.Retention)
+			e = jsonv2.UnmarshalDecode(d, &b.Retention)
 		case "Preferences":
 			var p struct {
 				Language, Theme, ProbeCount, Deadline *int
 				SaveHistory                           *bool
 			}
-			e = d.Decode(&p)
+			e = jsonv2.UnmarshalDecode(d, &p)
 			if e == nil {
 				if p.Language == nil || p.Theme == nil || p.ProbeCount == nil || p.Deadline == nil || p.SaveHistory == nil {
 					return errors.New("missing preference field")
@@ -498,8 +526,8 @@ func decodeSnapshot(d *json.Decoder, b *Snapshot) error {
 			return e
 		}
 	}
-	t, e = d.Token()
-	if e != nil || t != json.Delim('}') || b.Schema < 1 || b.Schema > 4 || len(seen) != min(b.Schema, 3)+5 || !seen["Schema"] || !seen["Created"] || !seen["Retention"] || !seen["Preferences"] || !seen["Tasks"] || !seen["Records"] || seen["Presets"] != (b.Schema >= 2) || seen["Sessions"] != (b.Schema >= 3) {
+	t, e = d.ReadToken()
+	if e != nil || t.Kind() != jsontext.KindEndObject || b.Schema < 1 || b.Schema > 4 || len(seen) != min(b.Schema, 3)+5 || !seen["Schema"] || !seen["Created"] || !seen["Retention"] || !seen["Preferences"] || !seen["Tasks"] || !seen["Records"] || seen["Presets"] != (b.Schema >= 2) || seen["Sessions"] != (b.Schema >= 3) {
 		return errors.New("missing or invalid backup fields")
 	}
 	return nil

@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"netscope/internal/buildinfo"
 )
 
 const MiB = 1024 * 1024
@@ -252,7 +254,7 @@ func runTransfer(parent context.Context, c TransferConfig, u *url.URL, rt route,
 		r.Detail = "Request creation failed"
 		return
 	}
-	req.Header.Set("User-Agent", "NetScope/0.13.1")
+	req.Header.Set("User-Agent", buildinfo.UserAgent)
 	req.Header.Set("Accept-Encoding", "identity")
 	if c.Mode == "Upload" {
 		req.ContentLength = c.Limit
@@ -321,15 +323,16 @@ func runTransfer(parent context.Context, c TransferConfig, u *url.URL, rt route,
 		}
 	})
 	defer func() {
-		m.flush(time.Now())
+		end := time.Now()
+		m.flush(end)
 		r.Bytes = m.bytes
 		r.Reads = m.reads
 		r.Points = m.points
-		r.Elapsed = time.Since(m.start)
+		r.Elapsed = end.Sub(m.start)
 		r.FirstByte = m.first
 		r.MaxGap = m.maxGap
 		if !m.lastEvent.IsZero() {
-			r.TailGap = time.Since(m.lastEvent)
+			r.TailGap = end.Sub(m.lastEvent)
 		} else {
 			r.TailGap = r.Elapsed
 		}

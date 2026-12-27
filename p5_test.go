@@ -33,6 +33,8 @@ func TestSettingsPersistAndPrivacy(t *testing.T) {
 	if e := tt.Click("Apply settings"); e != nil {
 		t.Fatal(e)
 	}
+	waitDB(t, a)
+	tt.SetSize(1050, 720)
 	if !tt.HasText("备份与恢复") || !a.library.historyDisabled || a.tools.count != 2 || a.advanced.form(5).deadline != 0 {
 		t.Fatal(tt.Texts())
 	}
@@ -65,6 +67,8 @@ func TestSettingsBackupRestoreUI(t *testing.T) {
 	}
 	waitDB(t, a)
 	tt := ui.NewTester(a.view, 1050, 720)
+	waitDB(t, a)
+	tt.SetSize(1050, 720)
 	if e := tt.Click("Create backup"); e != nil {
 		t.Fatal(e)
 	}
@@ -76,9 +80,11 @@ func TestSettingsBackupRestoreUI(t *testing.T) {
 	if e := l.store.Clear(context.Background()); e != nil {
 		t.Fatal(e)
 	}
-	if e := tt.Click("Restore selected backup"); e != nil {
+	if e := tt.Click("Preview restore"); e != nil {
 		t.Fatal(e)
 	}
+	waitStorage(t, a)
+	tt.SetSize(1050, 720)
 	if !a.settings.confirm {
 		t.Fatal("missing confirmation")
 	}
@@ -97,6 +103,9 @@ func TestSettingsBackupRestoreUI(t *testing.T) {
 	names, e := filepath.Glob(filepath.Join(l.store.Dir, "backups", "*.json"))
 	if e != nil || len(names) != 2 {
 		t.Fatal(names, e)
+	}
+	if !a.settings.selectedBackup().IsSafetyCopy() {
+		t.Fatal("restore did not select its safety copy for review")
 	}
 }
 func TestServiceWithoutRenderingAndShutdown(t *testing.T) {
@@ -204,4 +213,6 @@ func waitStorage(t *testing.T, a *workspace) {
 	if a.storageBusy() {
 		t.Fatal("storage job did not complete")
 	}
+	// A completed storage operation can enqueue a backup list or a workspace reload.
+	waitDB(t, a)
 }

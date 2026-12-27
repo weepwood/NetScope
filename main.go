@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -14,11 +15,16 @@ import (
 
 type workspace struct {
 	target, message string
+	dataDir         string
 	family, page    int
 	running         bool
+	canceling       bool
+	lastTask        taskReceipt
 	cancel          context.CancelFunc
 	done            chan diagnostic.Report
 	report          *diagnostic.Report
+	reportNote      string
+	readers         [len(pages)]resultViewport
 	history         []diagnostic.Report
 	tools           toolState
 	advanced        advancedState
@@ -27,9 +33,14 @@ type workspace struct {
 	prefs           journal.Preferences
 	closing         bool
 	nativePulse     bool
+	pulseWake       chan struct{}
+	pulseDue        time.Time
 	settings        settingsState
 	storage         storageJob
 	commands        commandState
+	trail           pageTrail
+	shortcutsOpen   bool
+	editor          *definitionEditor
 	analysis        analysisState
 	sessions        sessionState
 }
@@ -47,7 +58,10 @@ func (a *workspace) start() {
 	a.cancel = cancel
 	a.done = make(chan diagnostic.Report, 1)
 	a.running = true
+	a.canceling = false
 	a.report = nil
+	a.reportNote = ""
+	a.readers[0].scroll.Y = 0
 	a.message = ""
 	family := []diagnostic.Family{diagnostic.Auto, diagnostic.IPv4, diagnostic.IPv6}[a.family]
 	ch := a.done
@@ -60,16 +74,20 @@ func (a *workspace) collect() {
 	select {
 	case r := <-a.done:
 		a.running = false
+		a.canceling = false
+		_, state := a.diagnosticSummary(r)
+		a.receipt(0, taskResult(nil, state))
 		a.cancel = nil
 		a.done = nil
 		a.report = &r
 		a.library.recordDiagnostic(r)
 		a.message = ""
-		if !a.library.historyDisabled {
+		// The 30-run in-memory list is only used in the no-database view.
+		if a.library.store == nil && !a.library.historyDisabled {
 			a.history = append([]diagnostic.Report{r}, a.history...)
-		}
-		if len(a.history) > 30 {
-			a.history = a.history[:30]
+			if len(a.history) > 30 {
+				a.history = a.history[:30]
+			}
 		}
 	default:
 	}
@@ -93,7 +111,7 @@ func (a *workspace) view(c *ui.Context) {
 		a.sidebar(c)
 		ui.Column(c.Key("main")).Grow(1).MinWidth(0).Gap(0).Children(func() {
 			a.header(c)
-
+			reader := &a.readers[a.page]
 			switch a.page {
 			case 0:
 				a.diagnostics(c)
@@ -141,22 +159,31 @@ func (a *workspace) view(c *ui.Context) {
 					ui.Text(c, a.tr("F6 History · F7 Monitor · F8 Settings")).FontSize(12).TextColor(t.TextMuted)
 				})
 			}
+			reader.finish(c)
 			a.statusBar(c)
 		})
 	})
 	a.commandView(c)
+	a.shortcutGuide(c)
+	a.definitionDialog(c)
+	if a.nativePulse {
+		a.wakeForWork(time.Now())
+	}
 }
 func (a *workspace) diagnostics(c *ui.Context) {
 	t := c.Theme()
-	ui.Scroll(c.Key("diagnostics-scroll")).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
+	ui.Scroll(c.Key("diagnostics-scroll")).TrackScroll(&a.readers[0].scroll).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
 		ui.Column(c).Padding(16).Gap(12).Radius(10).Background(t.Surface).Border(1, t.Border).Children(func() {
 			ui.Text(c, a.tr("TARGET")).FontSize(11).Bold().TextColor(t.TextMuted)
 			ui.Row(c).Gap(10).Children(func() {
-				submit := ui.TextInput(c.Key("target"), &a.target).Label(a.tr("Target URL")).Placeholder(a.tr("example.com or https://host:443")).MaxLength(4096).Grow(1).Disabled(a.anyBusy()).Submitted()
+				input := ui.TextInput(c.Key("target"), &a.target).Label(a.tr("Target URL")).Placeholder(a.tr("example.com or https://host:443")).MaxLength(4096).Grow(1).MinWidth(0).Disabled(a.anyBusy())
+				if input.Changed() {
+					a.diagnosticInputsChanged()
+				}
+				submit := input.Submitted()
 				if a.running {
-					if ui.Button(c.Key("cancel"), a.tr("Cancel")).Clicked() {
-						a.cancel()
-						a.message = "Canceling…"
+					if ui.Button(c.Key("cancel"), a.tr("Cancel")).Disabled(a.canceling).Clicked() {
+						a.cancelDiagnostic()
 					}
 				} else {
 					clicked := ui.PrimaryButton(c.Key("run"), a.tr("Run diagnostic")).Disabled(a.anyBusy() || a.closing).Clicked()
@@ -167,12 +194,14 @@ func (a *workspace) diagnostics(c *ui.Context) {
 			})
 			ui.Row(c).Gap(12).Children(func() {
 				ui.Text(c, a.tr("Address family")).FontSize(12).TextColor(t.TextMuted)
-				ui.Segmented(c.Key("family"), &a.family, a.tr("Auto"), a.tr("IPv4"), a.tr("IPv6")).Label(a.tr("Address family")).Disabled(a.anyBusy())
+				if ui.Segmented(c.Key("family"), &a.family, a.tr("Auto"), a.tr("IPv4"), a.tr("IPv6")).Label(a.tr("Address family")).Disabled(a.anyBusy()).Changed() {
+					a.diagnosticInputsChanged()
+				}
 				ui.Spacer(c)
 				ui.Text(c, a.tr("15 s timeout")).FontSize(11).TextColor(t.TextMuted)
 			})
 			if a.message != "" {
-				ui.Text(c, a.tr(a.message)).FontSize(12).TextColor(t.TextMuted)
+				ui.Text(c, a.tr(a.message)).FontSize(12).TextColor(t.Danger)
 			}
 		})
 		if a.running {
@@ -181,10 +210,7 @@ func (a *workspace) diagnostics(c *ui.Context) {
 				ui.Text(c, a.tr("Resolving the target, connecting and reading response headers. You can cancel at any time.")).TextColor(t.TextMuted)
 			})
 		} else if a.report == nil {
-			ui.Column(c).Padding(28).Gap(8).Radius(10).Border(1, t.Border).Children(func() {
-				ui.Text(c, a.tr("Ready to diagnose")).FontSize(18).Bold()
-				ui.Text(c, a.tr("Enter a host or URL to measure DNS resolution, TCP connection, TLS handshake and HTTP response headers.")).TextColor(t.TextMuted)
-			})
+			a.diagnosticGuide(c)
 		} else {
 			a.reportView(c, *a.report)
 		}
@@ -192,14 +218,9 @@ func (a *workspace) diagnostics(c *ui.Context) {
 }
 func (a *workspace) reportView(c *ui.Context, r diagnostic.Report) {
 	t := c.Theme()
-	ui.Row(c).Gap(8).Children(func() {
-		ui.Textf(c, a.tr("%s · %s · %s"), r.Target, r.FamilyLabel(), r.Started.Format("15:04:05")).Grow(1).MinWidth(0).FontSize(12).TextColor(t.TextMuted)
-		if ui.Button(c, a.tr("Related evidence")).Clicked() {
-			a.openAnalysis("Diagnostics", r.Target)
-		}
-	})
+	a.reportHeader(c, r)
 	ui.Row(c).Gap(12).Children(func() {
-		values := []string{r.Address, r.Total.Round(time.Millisecond).String(), "—"}
+		values := []string{r.Address, measuredDuration(r.Total), "—"}
 		if r.Address == "" {
 			values[0] = "Not connected"
 		}
@@ -207,9 +228,12 @@ func (a *workspace) reportView(c *ui.Context, r diagnostic.Report) {
 			values[2] = fmt.Sprint(r.StatusCode)
 		}
 		for i, label := range []string{"REMOTE ADDRESS", "TOTAL ELAPSED", "HTTP STATUS"} {
-			ui.Column(c.Key(label)).Grow(1).MinWidth(0).Padding(12).Gap(7).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Children(func() {
+			ui.Column(c.Key(label)).Grow(1).Basis(0).MinWidth(0).Padding(12).Gap(7).Radius(cardRadius).Background(t.Surface).Border(1, t.Border).Children(func() {
 				ui.Text(c, a.tr(label)).FontSize(10).Bold().TextColor(t.TextMuted)
-				ui.Text(c, a.tr(values[i])).FontSize(16).Bold().FontFeatures("tnum")
+				value := ui.Text(c, a.tr(values[i])).FontSize(16).Bold().FontFeatures("tnum").SingleLine().Tooltip(a.tr(values[i]))
+				if i == 2 && r.StatusCode >= 400 {
+					value.TextColor(t.Warning)
+				}
 			})
 		}
 	})
@@ -228,15 +252,11 @@ func (a *workspace) reportView(c *ui.Context, r diagnostic.Report) {
 			ui.Row(c.Key(s.Name)).Padding(13).Gap(12).AlignItems(ui.Start).Children(func() {
 				ui.Column(c).Width(82).Gap(4).Children(func() {
 					ui.Text(c, s.Name).FontSize(14).Bold()
-					color := statusColor(t, s.State)
-					ui.Text(c, a.tr(s.State)).FontSize(11).Bold().TextColor(color)
+					label, state := diagnosticStageState(s, r.StatusCode)
+					ui.Text(c, a.tr(label)).FontSize(11).Bold().TextColor(statusColor(t, state))
 				})
-				ui.Text(c, s.Detail).Grow(1).MinWidth(0).FontSize(12).TextColor(t.TextMuted)
-				duration := "—"
-				if s.State != "Skipped" {
-					duration = s.Duration.Round(time.Microsecond).String()
-				}
-				ui.Text(c, duration).Width(90).FontSize(12).FontFeatures("tnum")
+				ui.Text(c, a.diagnosticStageDetail(s, r.StatusCode)).Grow(1).MinWidth(0).FontSize(12).TextColor(t.TextMuted)
+				a.stageTiming(c, s, r.Total)
 			})
 		}
 	})
@@ -245,6 +265,17 @@ func (a *workspace) reportView(c *ui.Context, r diagnostic.Report) {
 func (a *workspace) historyView(c *ui.Context) {
 	t := c.Theme()
 	ui.Scroll(c.Key("history-scroll")).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
+		if a.library.problem != "" {
+			ui.Text(c, a.tr("Local database unavailable")).FontSize(16).Bold().TextColor(t.Warning)
+			ui.Text(c, a.tr("Check local storage in Settings. Temporary reports are never written back.")).FontSize(12).TextColor(t.TextMuted)
+			if ui.Button(c, a.tr("Open settings")).Clicked() {
+				a.navigate(14)
+			}
+		}
+		if a.library.historyDisabled {
+			ui.Text(c, a.tr("History off")).FontSize(12).TextColor(t.TextMuted)
+			return
+		}
 		ui.Row(c).Children(func() {
 			ui.Textf(c, a.tr("%d / 30 runs"), len(a.history)).Bold()
 			ui.Spacer(c)
@@ -259,11 +290,13 @@ func (a *workspace) historyView(c *ui.Context) {
 			ui.Row(c.Key(fmt.Sprintf("history-%d", i))).Padding(12).Gap(10).Radius(8).Background(t.Surface).Border(1, t.Border).Children(func() {
 				ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
 					ui.Text(c, r.Target).Bold().SingleLine()
-					ui.Textf(c, a.tr("%s · %s · %s"), r.Started.Format("15:04:05"), r.FamilyLabel(), r.Total.Round(time.Millisecond)).FontSize(11).TextColor(t.TextMuted)
+					ui.Textf(c, a.tr("%s · %s · %s"), r.Started.Format("15:04:05"), r.FamilyLabel(), measuredDuration(r.Total)).FontSize(11).TextColor(t.TextMuted)
 				})
 				if ui.Button(c, a.tr("View report")).Disabled(a.running).Clicked() {
 					copy := r
 					a.report = &copy
+					a.reportNote = historicalReport
+					a.readers[0].scroll.Y = 0
 					a.navigate(0)
 				}
 			})
@@ -273,48 +306,20 @@ func (a *workspace) historyView(c *ui.Context) {
 func main() {
 	app := mygo.App
 	app.SetName("NetScope")
-	state := &workspace{target: "example.com", tools: toolState{host: "example.com", port: "443", dnsHost: "example.com"}}
-	dir, err := journal.DataDir()
-	if err != nil {
-		log.Print(err)
+	desktop := newDesktop(journal.DataDir, app.Quit)
+	if errors.Is(desktop.err, journal.ErrInstanceBusy) {
+		log.Print(desktop.err)
 		return
 	}
-	lock, err := journal.AcquireInstance(dir)
-	if err != nil {
-		log.Print(err)
-		return
-	}
-	defer lock.Close()
-	state.prefs = journal.DefaultPreferences()
-	store, err := journal.Open(dir)
-	if err != nil {
-		state.library.problem = err.Error()
-	} else {
-		state.library.init(store)
-		defer store.Close()
-		ctx, cancel := dbContext()
-		p, e := store.Preferences(ctx)
-		cancel()
-		if e == nil {
-			state.prefs = p
-		} else {
-			state.library.fail(e)
-			state.prefs.SaveHistory = false
-		}
-	}
-	state.applyPreferences()
-	state.tools.onComplete = state.library.recordTools
-	state.advanced.onReport = state.library.recordProtocol
+	defer desktop.close()
 	app.WhenReady(func() {
 		app.SetMenu(mygo.NewMenu([]*mygo.MenuItem{{Role: mygo.RoleAppMenu}, {Role: mygo.RoleEditMenu}, {Role: mygo.RoleWindowMenu}}))
-		state.nativePulse = true
-		w := mygo.NewWindow(mygo.WindowOptions{Title: "NetScope", Width: 1050, Height: 720, MinWidth: 800, MinHeight: 560, Content: ui.View(state.view)})
-		stopPulse := state.startPulse(w)
-		w.OnClosed(func() { stopPulse(); state.shutdown(); app.Quit() })
+		desktop.window = mygo.NewWindow(mygo.WindowOptions{Title: "NetScope", Width: 1050, Height: 720, MinWidth: 800, MinHeight: 560, Content: ui.View(desktop.view)})
+		desktop.start()
+		desktop.window.OnClosed(func() { desktop.close(); app.Quit() })
 	})
-	app.OnQuit(state.shutdown)
+	app.OnQuit(desktop.close)
 	if err := app.Run(); err != nil {
 		log.Print(err)
 	}
-	state.shutdown()
 }

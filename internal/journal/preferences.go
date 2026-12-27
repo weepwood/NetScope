@@ -32,13 +32,19 @@ func sqliteURI(path, mode string) string {
 	return (&url.URL{Scheme: "file", Path: path, RawQuery: "mode=" + mode}).String()
 }
 func (s *Store) Preferences(ctx context.Context) (Preferences, error) {
+	return readPreferences(ctx, s.db)
+}
+
+func readPreferences(ctx context.Context, q dbQuery) (Preferences, error) {
 	p := DefaultPreferences()
-	rows, e := s.db.QueryContext(ctx, "SELECT key,value FROM settings WHERE key IN ('language','theme','probe_count','deadline','save_history')")
+	rows, e := q.QueryContext(ctx, "SELECT key,value FROM settings WHERE key IN ('language','theme','probe_count','deadline','save_history')")
 	if e != nil {
 		return p, e
 	}
 	defer rows.Close()
+	found, historyFound := false, false
 	for rows.Next() {
+		found = true
 		var key string
 		var v int
 		if e = rows.Scan(&key, &v); e != nil {
@@ -54,6 +60,7 @@ func (s *Store) Preferences(ctx context.Context) (Preferences, error) {
 		case "deadline":
 			p.Deadline = v
 		case "save_history":
+			historyFound = true
 			if v != 0 && v != 1 {
 				return p, errors.New("invalid history preference")
 			}
@@ -62,6 +69,12 @@ func (s *Store) Preferences(ctx context.Context) (Preferences, error) {
 	}
 	if e = rows.Err(); e != nil {
 		return p, e
+	}
+	// A database with no saved preferences is a first run. Once settings
+	// have been saved together, a missing privacy key is not an opt-in.
+	if found && !historyFound {
+		p.SaveHistory = false
+		return p, errors.New("missing history preference")
 	}
 	return p, p.Validate()
 }

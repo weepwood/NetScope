@@ -1,3 +1,5 @@
 package main
 
-const appVersion = "0.13.1"
+import "netscope/internal/buildinfo"
+
+const appVersion = buildinfo.Version

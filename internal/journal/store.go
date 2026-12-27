@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	_ "github.com/mattn/go-sqlite3"
 )
 
 const MaxRecords = 10000
@@ -33,10 +31,20 @@ type Task struct {
 }
 type Filter struct {
 	Search, Kind, State string
+	HTTP                HTTPRange
 	TaskID              int64
-	BeforeID            int64
+	BeforeID, ThroughID int64
+	Since               time.Time
+	AnomaliesOnly       bool
 	Limit               int
 }
+
+// dbQuery is shared by pooled reads and consistent transaction snapshots.
+type dbQuery interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
 type Store struct {
 	db  *sql.DB
 	Dir string
@@ -50,6 +58,13 @@ func OpenDefault() (*Store, error) {
 	return Open(dir)
 }
 func Open(dir string) (*Store, error) {
+	return OpenContext(context.Background(), dir)
+}
+
+func OpenContext(parent context.Context, dir string) (*Store, error) {
+	if err := parent.Err(); err != nil {
+		return nil, err
+	}
 	if e := privateDir(dir); e != nil {
 		return nil, e
 	}
@@ -66,7 +81,7 @@ func Open(dir string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	s := &Store{db: db, Dir: dir}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
 	if _, e = db.ExecContext(ctx, "PRAGMA busy_timeout=750; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;"); e != nil {
 		db.Close()
@@ -132,57 +147,72 @@ PRAGMA user_version=1;
 	return tx.Commit()
 }
 func (s *Store) Retention(ctx context.Context) (int, error) {
+	return retentionDays(ctx, s.db)
+}
+func retentionDays(ctx context.Context, q dbQuery) (int, error) {
 	var n int
-	e := s.db.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='retention_days'").Scan(&n)
+	e := q.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='retention_days'").Scan(&n)
 	if e == nil && !validRetention(n) {
 		e = errors.New("invalid stored retention; no records deleted")
 	}
 	return n, e
 }
 func validRetention(n int) bool { return n == 7 || n == 30 || n == 90 }
-func prune(ctx context.Context, tx *sql.Tx, now time.Time) error {
-	var n int
-	if e := tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='retention_days'").Scan(&n); e != nil {
-		return e
+
+// PruneResult identifies the views affected by a committed cleanup. The session
+// IDs allow readers to stay in a still-valid report when another one expires.
+type PruneResult struct {
+	Records    int64
+	SessionIDs []string
+}
+
+func prune(ctx context.Context, tx *sql.Tx, now time.Time) (PruneResult, error) {
+	days, err := retentionDays(ctx, tx)
+	if err != nil {
+		return PruneResult{}, err
 	}
-	if !validRetention(n) {
-		return errors.New("invalid stored retention; no records deleted")
+	cutoff := now.AddDate(0, 0, -days).UnixMilli()
+	expired, err := tx.ExecContext(ctx, "DELETE FROM records WHERE at_ms < ?", cutoff)
+	if err != nil {
+		return PruneResult{}, err
 	}
-	if _, e := tx.ExecContext(ctx, "DELETE FROM records WHERE at_ms < ?", now.AddDate(0, 0, -n).UnixMilli()); e != nil {
-		return e
+	overflow, err := tx.ExecContext(ctx, "DELETE FROM records WHERE id < (SELECT id FROM records ORDER BY id DESC LIMIT 1 OFFSET ?)", MaxRecords-1)
+	if err != nil {
+		return PruneResult{}, err
 	}
-	if _, e := tx.ExecContext(ctx, "DELETE FROM records WHERE id < (SELECT id FROM records ORDER BY id DESC LIMIT 1 OFFSET ?)", MaxRecords-1); e != nil {
-		return e
+	n, err := expired.RowsAffected()
+	if err != nil {
+		return PruneResult{}, err
 	}
-	return pruneSessions(ctx, tx, now)
+	m, err := overflow.RowsAffected()
+	if err != nil {
+		return PruneResult{}, err
+	}
+	ids, err := pruneSessions(ctx, tx, cutoff)
+	return PruneResult{Records: n + m, SessionIDs: ids}, err
 }
 func (s *Store) Prune(ctx context.Context, now time.Time) error {
-	tx, e := s.db.BeginTx(ctx, nil)
-	if e != nil {
-		return e
-	}
-	defer tx.Rollback()
-	if e = prune(ctx, tx, now); e != nil {
-		return e
-	}
-	return tx.Commit()
+	_, err := s.PruneWithResult(ctx, now)
+	return err
 }
-func (s *Store) SetRetention(ctx context.Context, n int, now time.Time) error {
-	if n != 7 && n != 30 && n != 90 {
-		return errors.New("retention must be 7, 30 or 90 days")
-	}
-	tx, e := s.db.BeginTx(ctx, nil)
-	if e != nil {
-		return e
+func (s *Store) PruneWithResult(ctx context.Context, now time.Time) (PruneResult, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return PruneResult{}, err
 	}
 	defer tx.Rollback()
-	if _, e = tx.ExecContext(ctx, "UPDATE settings SET value=? WHERE key='retention_days'", n); e != nil {
-		return e
+	return pruneAndCommit(ctx, tx, now)
+}
+
+func pruneAndCommit(ctx context.Context, tx *sql.Tx, now time.Time) (PruneResult, error) {
+	v, err := prune(ctx, tx, now)
+	if err != nil {
+		return PruneResult{}, err
 	}
-	if e = prune(ctx, tx, now); e != nil {
-		return e
+	if err := tx.Commit(); err != nil {
+		return PruneResult{}, err
 	}
-	return tx.Commit()
+	return v, nil
 }
 func (s *Store) AddTask(ctx context.Context, t Task) (int64, error) {
 	check := t
@@ -228,10 +258,6 @@ func (s *Store) Tasks(ctx context.Context) ([]Task, error) {
 	}
 	return out, rows.Err()
 }
-func (s *Store) DeleteTask(ctx context.Context, id int64) error {
-	_, e := s.db.ExecContext(ctx, "DELETE FROM tasks WHERE id=?", id)
-	return e
-}
 func (s *Store) Clear(ctx context.Context) error {
 	_, e := s.db.ExecContext(ctx, "DELETE FROM records")
 	return e
@@ -259,22 +285,32 @@ func validateRecord(r Record) error {
 	return nil
 }
 func (s *Store) Insert(ctx context.Context, records []Record) ([]Record, error) {
+	batch, err := s.InsertWithResult(ctx, records)
+	return batch.Records, err
+}
+
+type InsertResult struct {
+	Records []Record
+	Removed PruneResult
+}
+
+func (s *Store) InsertWithResult(ctx context.Context, records []Record) (InsertResult, error) {
 	if len(records) == 0 {
-		return nil, nil
+		return InsertResult{}, nil
 	}
 	if len(records) > 128 {
-		return nil, errors.New("record batch too large")
+		return InsertResult{}, errors.New("record batch too large")
 	}
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
-		return nil, e
+		return InsertResult{}, e
 	}
 	defer tx.Rollback()
 	out := append([]Record(nil), records...)
 	for i := range out {
 		r := &out[i]
 		if e = validateRecord(*r); e != nil {
-			return nil, e
+			return InsertResult{}, e
 		}
 		if r.At.IsZero() {
 			r.At = time.Now()
@@ -283,28 +319,26 @@ func (s *Store) Insert(ctx context.Context, records []Record) ([]Record, error) 
 			var slow int
 			e = tx.QueryRowContext(ctx, "SELECT slow_ms FROM tasks WHERE id=?", r.TaskID).Scan(&slow)
 			if e != nil {
-				return nil, e
+				return InsertResult{}, e
 			}
 			if e = anomaly(ctx, tx, r, slow); e != nil {
-				return nil, e
+				return InsertResult{}, e
 			}
 		}
 		result, e := tx.ExecContext(ctx, "INSERT INTO records(at_ms,kind,target,route,state,task_id,latency_ms,http_status,attempts,success,note,anomaly) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", r.At.UnixMilli(), r.Kind, r.Target, r.Route, r.State, r.TaskID, r.LatencyMS, r.HTTPStatus, r.Attempts, r.Success, r.Note, r.Anomaly)
 		if e != nil {
-			return nil, e
+			return InsertResult{}, e
 		}
 		r.ID, e = result.LastInsertId()
 		if e != nil {
-			return nil, e
+			return InsertResult{}, e
 		}
 	}
-	if e = prune(ctx, tx, time.Now()); e != nil {
-		return nil, e
+	removed, e := pruneAndCommit(ctx, tx, time.Now())
+	if e != nil {
+		return InsertResult{}, e
 	}
-	if e = tx.Commit(); e != nil {
-		return nil, e
-	}
-	return out, nil
+	return InsertResult{Records: out, Removed: removed}, nil
 }
 
 // Anomaly transitions are deterministic and persisted atomically with the sample.
@@ -345,63 +379,32 @@ func anomaly(ctx context.Context, tx *sql.Tx, r *Record, slow int) error {
 
 const columns = "id,at_ms,kind,target,route,state,task_id,latency_ms,http_status,attempts,success,note,anomaly"
 
-func scan(rows *sql.Rows) (Record, error) {
-	var r Record
-	var at int64
-	var latency sql.NullFloat64
-	e := rows.Scan(&r.ID, &at, &r.Kind, &r.Target, &r.Route, &r.State, &r.TaskID, &latency, &r.HTTPStatus, &r.Attempts, &r.Success, &r.Note, &r.Anomaly)
-	r.At = time.UnixMilli(at)
-	if latency.Valid {
-		r.LatencyMS = &latency.Float64
-	}
-	return r, e
+// One scanner belongs to a single cursor. Only the scratch SQL values are
+// reused. Any non-null duration must outlive this scan independently.
+type recordScanner struct {
+	at      int64
+	latency sql.NullFloat64
 }
+
+func (d *recordScanner) scan(rows *sql.Rows, r *Record) error {
+	if err := rows.Scan(&r.ID, &d.at, &r.Kind, &r.Target, &r.Route, &r.State, &r.TaskID, &d.latency, &r.HTTPStatus, &r.Attempts, &r.Success, &r.Note, &r.Anomaly); err != nil {
+		return err
+	}
+	r.At = time.UnixMilli(d.at)
+	r.LatencyMS = nil
+	if d.latency.Valid {
+		ms := d.latency.Float64
+		r.LatencyMS = &ms
+	}
+	return nil
+}
+
 func (s *Store) Query(ctx context.Context, f Filter) ([]Record, error) {
-	q := "SELECT " + columns + " FROM records WHERE 1=1"
-	var args []any
-	if f.Search != "" {
-		q += " AND (instr(lower(target),lower(?))>0 OR instr(lower(route),lower(?))>0 OR instr(lower(note),lower(?))>0)"
-		args = append(args, f.Search, f.Search, f.Search)
-	}
-	if f.Kind != "" {
-		q += " AND kind=?"
-		args = append(args, f.Kind)
-	}
-	if f.State != "" {
-		q += " AND state=?"
-		args = append(args, f.State)
-	}
-	if f.TaskID > 0 {
-		q += " AND task_id=?"
-		args = append(args, f.TaskID)
-	}
-	if f.BeforeID > 0 {
-		q += " AND id<?"
-		args = append(args, f.BeforeID)
-	}
 	limit := f.Limit
 	if limit <= 0 {
 		limit = PageSize
 	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	q += " ORDER BY id DESC LIMIT ?"
-	args = append(args, limit)
-	rows, e := s.db.QueryContext(ctx, q, args...)
-	if e != nil {
-		return nil, e
-	}
-	defer rows.Close()
-	var out []Record
-	for rows.Next() {
-		r, e := scan(rows)
-		if e != nil {
-			return nil, e
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return readRecords(ctx, s.db, f, min(limit, LatestLimit))
 }
 func (s *Store) Series(ctx context.Context, id int64, limit int) ([]Record, error) {
 	r, e := s.Query(ctx, Filter{TaskID: id, Limit: limit})
@@ -439,10 +442,11 @@ func (s *Store) LatestTasks(ctx context.Context) (map[int64]Record, error) {
 	}
 	defer rows.Close()
 	out := map[int64]Record{}
+	var d recordScanner
+	var r Record
 	for rows.Next() {
-		r, e := scan(rows)
-		if e != nil {
-			return nil, e
+		if err := d.scan(rows, &r); err != nil {
+			return nil, err
 		}
 		out[r.TaskID] = r
 	}

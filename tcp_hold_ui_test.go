@@ -45,6 +45,7 @@ func TestTCPHoldUIAndHistory(t *testing.T) {
 	if !tt.HasText("Peer closed the connection") {
 		t.Fatal(tt.Texts())
 	}
+	waitDB(t, a)
 	rows, e := a.library.store.Query(context.Background(), journal.Filter{Kind: "TCP Hold"})
 	if e != nil || len(rows) != 1 || rows[0].State != "Partial" || rows[0].Success != 1 {
 		t.Fatal(rows, e)

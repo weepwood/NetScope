@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"netscope/internal/buildinfo"
+
 	"golang.org/x/net/idna"
 )
 
@@ -245,7 +247,7 @@ func (e Engine) Run(parent context.Context, t Target, family Family) (r Report) 
 		return
 	}
 	req.Close = true
-	req.Header.Set("User-Agent", "NetScope/0.13.1")
+	req.Header.Set("User-Agent", buildinfo.UserAgent)
 	req.Header.Set("Accept", "*/*")
 	if err = req.Write(wire); err != nil {
 		record(3, start, "", err)

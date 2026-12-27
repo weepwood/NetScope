@@ -4,9 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
-	"io"
-	"strings"
+	"slices"
 	"time"
 
 	"netscope/internal/session"
@@ -30,9 +30,7 @@ func decodeSession(id string, at int64, raw string) (session.Session, error) {
 	if len(raw) > session.MaxEncoded {
 		return s, errors.New("session evidence too large")
 	}
-	d := json.NewDecoder(strings.NewReader(raw))
-	d.DisallowUnknownFields()
-	if e := d.Decode(&s); e != nil {
+	if e := jsonv2.Unmarshal([]byte(raw), &s, storedJSONOptions); e != nil {
 		return s, e
 	}
 	if s.ID != id || s.Started.UnixMilli() != at {
@@ -41,39 +39,45 @@ func decodeSession(id string, at int64, raw string) (session.Session, error) {
 	if e := s.Validate(); e != nil {
 		return s, e
 	}
-	// Ensure no trailing object or data.
-	var extra any
-	if e := d.Decode(&extra); e == nil {
-		return s, errors.New("trailing session data")
-	} else if e != io.EOF {
-		return s, e
-	}
 	return s, nil
 }
-func readSessions(ctx context.Context, q presetQuery) ([]session.Session, error) {
-	rows, e := q.QueryContext(ctx, "SELECT id,at_ms,evidence FROM sessions ORDER BY at_ms DESC,id DESC LIMIT ?", session.MaxSessions+1)
-	if e != nil {
-		return nil, e
+func visitSessions(ctx context.Context, q dbQuery, visit func(session.Session, string)) error {
+	rows, err := q.QueryContext(ctx, "SELECT id,at_ms,evidence FROM sessions ORDER BY at_ms DESC,id DESC LIMIT ?", session.MaxSessions+1)
+	if err != nil {
+		return err
 	}
 	defer rows.Close()
-	var out []session.Session
+	n := 0
 	for rows.Next() {
+		if n >= session.MaxSessions {
+			return errors.New("too many saved sessions")
+		}
 		var id, raw string
 		var at int64
-		if e = rows.Scan(&id, &at, &raw); e != nil {
-			return nil, e
+		if err := rows.Scan(&id, &at, &raw); err != nil {
+			return err
 		}
-		s, e := decodeSession(id, at, raw)
-		if e != nil {
-			return nil, e
+		v, err := decodeSession(id, at, raw)
+		if err != nil {
+			return err
 		}
-		out = append(out, s)
+		visit(v, raw)
+		n++
 	}
-	if len(out) > session.MaxSessions {
-		return nil, errors.New("too many saved sessions")
-	}
-	return out, rows.Err()
+	return rows.Err()
 }
+
+func readSessions(ctx context.Context, q dbQuery) ([]session.Session, error) {
+	var out []session.Session
+	err := visitSessions(ctx, q, func(v session.Session, _ string) {
+		out = append(out, v)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (s *Store) Sessions(ctx context.Context) ([]session.Session, error) {
 	return readSessions(ctx, s.db)
 }
@@ -86,32 +90,51 @@ func insertSession(ctx context.Context, tx *sql.Tx, v session.Session) error {
 	return e
 }
 func (s *Store) SaveSession(ctx context.Context, v session.Session) error {
+	_, err := s.SaveSessionWithResult(ctx, v)
+	return err
+}
+
+// SaveSessionWithResult reports whether the committed archive actually
+// contains this session. A delayed retry may already be outside retention.
+func (s *Store) SaveSessionWithResult(ctx context.Context, v session.Session) (bool, error) {
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
-		return e
+		return false, e
 	}
 	defer tx.Rollback()
 	if e = insertSession(ctx, tx, v); e != nil {
-		return e
+		return false, e
 	}
-	if e = pruneSessions(ctx, tx, time.Now()); e != nil {
-		return e
+	days, e := retentionDays(ctx, tx)
+	if e != nil {
+		return false, e
 	}
-	return tx.Commit()
+	removed, e := pruneSessions(ctx, tx, time.Now().AddDate(0, 0, -days).UnixMilli())
+	if e != nil {
+		return false, e
+	}
+	if e = tx.Commit(); e != nil {
+		return false, e
+	}
+	return !slices.Contains(removed, v.ID), nil
 }
-func pruneSessions(ctx context.Context, tx *sql.Tx, now time.Time) error {
-	var days int
-	if e := tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='retention_days'").Scan(&days); e != nil {
-		return e
+func pruneSessions(ctx context.Context, tx *sql.Tx, cutoff int64) ([]string, error) {
+	// Expired sessions are always a suffix of the time-ordered archive.
+	rows, err := tx.QueryContext(ctx, `DELETE FROM sessions WHERE at_ms < ? OR id IN
+		(SELECT id FROM sessions ORDER BY at_ms DESC,id DESC LIMIT -1 OFFSET ?) RETURNING id`, cutoff, session.MaxSessions)
+	if err != nil {
+		return nil, err
 	}
-	if !validRetention(days) {
-		return errors.New("invalid stored retention; no sessions deleted")
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
 	}
-	if _, e := tx.ExecContext(ctx, "DELETE FROM sessions WHERE at_ms < ?", now.AddDate(0, 0, -days).UnixMilli()); e != nil {
-		return e
-	}
-	_, e := tx.ExecContext(ctx, "DELETE FROM sessions WHERE id IN (SELECT id FROM sessions ORDER BY at_ms DESC,id DESC LIMIT -1 OFFSET ?)", session.MaxSessions)
-	return e
+	return ids, rows.Err()
 }
 func (s *Store) DeleteSession(ctx context.Context, id string) error {
 	_, e := s.db.ExecContext(ctx, "DELETE FROM sessions WHERE id=?", id)

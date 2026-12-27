@@ -37,7 +37,7 @@ func TestRouteValidation(t *testing.T) {
 	}
 }
 func TestRealLoopbackRoutes(t *testing.T) {
-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		t.Skip("adapter not implemented")
 	}
 	for _, v := range []struct{ host, family string }{{"127.0.0.1", "IPv4"}, {"::1", "IPv6"}} {
@@ -120,7 +120,14 @@ func TestDownloadCapEOFAndRedirect(t *testing.T) {
 	}
 	c.Target = s.URL + "/small"
 	r = transfer(t, c)[0]
-	if r.State != "OK" || r.Bytes != 2048 || len(r.Points) == 0 {
+	if r.State != "OK" || r.Bytes != 2048 || r.Reads == 0 || r.Elapsed < 0 {
+		t.Fatal(r)
+	}
+	// A fast local read can complete in one clock tick on Windows.
+	if (r.Elapsed == 0) != (len(r.Points) == 0) {
+		t.Fatal(r)
+	}
+	if len(r.Points) > 0 && r.Points[len(r.Points)-1].Bytes != r.Bytes {
 		t.Fatal(r)
 	}
 	c.Target = s.URL + "/redirect"
@@ -132,6 +139,18 @@ func TestDownloadCapEOFAndRedirect(t *testing.T) {
 	r = transfer(t, c)[0]
 	if r.State != "Failed" || r.Bytes != 0 {
 		t.Fatal(r)
+	}
+}
+func TestMeterDoesNotInventRateWithinOneClockTick(t *testing.T) {
+	start := time.Unix(1700000000, 0)
+	m := meter{start: start, last: start, bytes: 2048}
+	m.flush(start)
+	if len(m.points) != 0 || m.lastBytes != 0 {
+		t.Fatalf("a zero duration produced a rate: %+v", m)
+	}
+	m.flush(start.Add(time.Second))
+	if len(m.points) != 1 || m.points[0] != (Point{At: time.Second, Bytes: 2048, Mbps: 0.016384}) {
+		t.Fatal(m.points)
 	}
 }
 func TestUploadBoundAndEarlyResponse(t *testing.T) {

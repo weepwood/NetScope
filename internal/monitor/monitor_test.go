@@ -147,3 +147,21 @@ func TestPauseCancelsInFlight(t *testing.T) {
 		t.Fatal(r, s.Active())
 	}
 }
+
+func TestTickYieldsAfterSubmittingObservation(t *testing.T) {
+	now := time.Now()
+	prev := journal.Task{ID: 1, IntervalSec: 60}
+	next := journal.Task{ID: 2, IntervalSec: 60}
+	var s Scheduler
+	s.Resume(prev, now)
+	s.Resume(next, now)
+	s.active = prev.ID
+	s.done = make(chan result, 1)
+	s.done <- result{task: prev, record: journal.Record{TaskID: prev.ID, State: "OK"}}
+	defer s.PauseAll()
+	writes := 0
+	err := s.Tick(now, []journal.Task{prev, next}, false, func(journal.Record) error { writes++; return nil })
+	if err != nil || writes != 1 || s.Active() != 0 || !s.Enabled(next.ID) {
+		t.Fatalf("expected a new tick before scheduling the next task, active=%d writes=%d err=%v", s.Active(), writes, err)
+	}
+}

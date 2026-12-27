@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"sort"
@@ -58,9 +59,9 @@ func (s *toolState) stop() {
 		s.cancel()
 	}
 }
-func (s *toolState) collect() {
+func (s *toolState) collect() string {
 	if !s.busy {
-		return
+		return ""
 	}
 	for {
 		select {
@@ -82,15 +83,23 @@ func (s *toolState) collect() {
 				s.canceling = false
 				s.cancel = nil
 				s.events = nil
-				if e.err != nil {
+				outcome := taskResult(e.err, s.finalState())
+				switch {
+				case errors.Is(e.err, context.Canceled):
+					s.message = "Task canceled"
+				case e.err != nil:
 					s.message = e.err.Error()
-				} else {
+				case s.job == 3 && s.hold != nil && s.hold.State == "Canceled":
+					s.message = s.hold.Outcome
+				case outcome != "Task finished":
+					s.message = outcome
+				default:
 					s.message = "Run completed"
 				}
-				return
+				return outcome
 			}
 		default:
-			return
+			return ""
 		}
 	}
 }
@@ -232,11 +241,12 @@ func (a *workspace) connectivity(c *ui.Context) {
 	s := &a.tools
 	t := c.Theme()
 	locked := a.anyBusy() || a.closing
-	ui.Scroll(c.Key("probe-scroll")).Grow(1).Padding(22).Gap(16).Children(func() {
+	reader := &a.readers[3]
+	ui.Scroll(c.Key("probe-scroll")).TrackScroll(&reader.scroll).Grow(1).Padding(22).Gap(16).Children(func() {
 		ui.Column(c).Background(t.Surface).Radius(10).Border(1, t.Border).Padding(14).Gap(10).Children(func() {
 			ui.Row(c).Gap(10).Children(func() {
 				if ui.Segmented(c.Key("kind"), &s.mode, a.tr("TCP Ping"), a.tr("ICMP Ping"), a.tr("TCP Hold")).Label(a.tr("Probe type")).Disabled(locked).Changed() {
-					s.holdEchoAuthorized = false
+					s.revokeEcho()
 				}
 				ui.Spacer(c)
 				if s.mode != 2 {
@@ -280,15 +290,19 @@ func (a *workspace) connectivity(c *ui.Context) {
 			})
 			if s.mode == 2 {
 				if ui.Checkbox(c.Key("hold-echo"), &s.holdEcho, a.tr("Active binary echo (authorized echo service only)")).Disabled(locked).Changed() {
-					s.holdEchoAuthorized = false
+					s.revokeEcho()
 				}
 				if s.holdEcho {
 					cfg, _ := s.holdConfig()
 					if s.holdEchoAuthorized && s.holdEchoConfig != cfg {
-						s.holdEchoAuthorized = false
+						s.revokeEcho()
 					}
 					if ui.Checkbox(c.Key("hold-echo-authorize"), &s.holdEchoAuthorized, a.tr("I authorize this exact echo endpoint")).Disabled(locked).Changed() {
-						s.holdEchoConfig = cfg
+						if s.holdEchoAuthorized {
+							s.holdEchoConfig = cfg
+						} else {
+							s.revokeEcho()
+						}
 					}
 					ui.Text(c, a.tr("16 bytes per challenge · at most 60 · 2 s response deadline · no reconnect.")).FontSize(11).TextColor(t.TextMuted)
 				} else {
@@ -315,7 +329,7 @@ func (a *workspace) connectivity(c *ui.Context) {
 			})
 			return
 		}
-		ui.Row(c).Children(func() {
+		reader.mark(ui.Row(c)).Children(func() {
 			target := s.config.Host
 			if s.config.Kind == probe.TCP && s.config.Port > 0 {
 				target = net.JoinHostPort(target, strconv.Itoa(s.config.Port))
@@ -351,7 +365,7 @@ func (a *workspace) connectivity(c *ui.Context) {
 					ui.Text(c, string(v.Family)).Width(37).FontSize(11)
 					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 						ui.Text(c, v.Address).FontSize(12).SingleLine()
-						ui.Text(c, v.Detail).FontSize(10).TextColor(t.TextMuted)
+						ui.Text(c, a.tr(v.Detail)).FontSize(10).TextColor(t.TextMuted)
 					})
 					ui.Text(c, a.tr(string(v.Status))).Width(79).FontSize(11).Bold().TextColor(statusColor(t, string(v.Status)))
 					val := "—"
@@ -545,7 +559,8 @@ func (a *workspace) dnsView(c *ui.Context) {
 	s := &a.tools
 	t := c.Theme()
 	locked := a.anyBusy() || a.closing
-	ui.Scroll(c.Key("dns-scroll")).Grow(1).Padding(22).Gap(16).Children(func() {
+	reader := &a.readers[4]
+	ui.Scroll(c.Key("dns-scroll")).TrackScroll(&reader.scroll).Grow(1).Padding(22).Gap(16).Children(func() {
 		ui.Column(c).Background(t.Surface).Border(1, t.Border).Radius(10).Padding(14).Gap(10).Children(func() {
 			ui.Text(c, a.tr("HOSTNAME")).FontSize(11).Bold().TextColor(t.TextMuted)
 			ui.Row(c).Gap(8).Children(func() {
@@ -580,7 +595,7 @@ func (a *workspace) dnsView(c *ui.Context) {
 			ui.Text(c, a.tr("No DNS results yet")).TextColor(t.TextMuted)
 			return
 		}
-		ui.Text(c, s.query).FontSize(17).Bold()
+		reader.mark(ui.Text(c, s.query)).FontSize(17).Bold()
 		for _, kind := range []string{"A", "AAAA"} {
 			var explicit []probe.DNSResult
 			for _, r := range s.records {
@@ -619,7 +634,7 @@ func (a *workspace) dnsView(c *ui.Context) {
 					ui.Text(c, a.dnssecText(*r.DNSSEC)).FontSize(11).TextColor(t.TextMuted)
 				}
 				if r.Detail != "" {
-					ui.Text(c, r.Detail).FontSize(11).TextColor(t.TextMuted)
+					ui.Text(c, a.tr(r.Detail)).FontSize(11).TextColor(t.TextMuted)
 				}
 			})
 		}

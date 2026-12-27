@@ -87,6 +87,7 @@ func TestMonitorUIAddPausedAndTrend(t *testing.T) {
 	if e := tt.Click("Add paused monitor"); e != nil {
 		t.Fatal(e)
 	}
+	waitDB(t, a)
 	if len(l.tasks) != 1 || l.scheduler.EnabledCount() != 0 {
 		t.Fatal(l.tasks)
 	}
@@ -102,6 +103,8 @@ func TestMonitorUIAddPausedAndTrend(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
+	waitDB(t, a)
+	refreshDB(t, a)
 	tt.SetSize(1050, 720)
 	if !tt.HasText("Loopback · trend") || !tt.HasText("Last 6 observations · sample availability 83.3% (5/6) · mean 61.20 ms") {
 		t.Fatal(tt.Texts())
@@ -133,15 +136,18 @@ func TestHistorySearchDetailsExportAndClear(t *testing.T) {
 	}
 	waitDB(t, a)
 	tt = ui.NewTester(a.view, 1050, 720)
-	if len(l.records) != 1 || l.records[0].Kind != "HTTP" {
-		t.Fatal(l.records)
+	if len(l.history.Records) != 1 || l.history.Records[0].Kind != "HTTP" {
+		t.Fatal(l.history.Records)
 	}
 	if e := tt.Click("Details"); e != nil {
 		t.Fatal(e)
 	}
 	tt.SetSize(1050, 720)
-	if l.selectedRecord != l.records[0].ID || !tt.HasText("HTTP completed") {
+	if l.selectedRecord != l.history.Records[0].ID || !tt.HasText("HTTP completed") {
 		t.Fatal(tt.Texts())
+	}
+	if e := tt.Click("Export…"); e != nil {
+		t.Fatal(e)
 	}
 	if e := tt.Click("Export JSON"); e != nil {
 		t.Fatal(e)
@@ -162,17 +168,21 @@ func TestHistorySearchDetailsExportAndClear(t *testing.T) {
 	tt.SetSize(800, 560)
 	captureAdvanced(t, tt, "p3-history-narrow")
 	tt.SetSize(1050, 720)
+	if e := tt.Click("Data retention"); e != nil {
+		t.Fatal(e)
+	}
 	if e := tt.Click("Clear all records"); e != nil {
 		t.Fatal(e)
 	}
-	if !l.confirmClear || l.count != 2 {
+	if !l.confirmClear || l.history.Total != 2 {
 		t.Fatal("clear before confirmation")
 	}
 	if e := tt.Click("Confirm clear"); e != nil {
 		t.Fatal(e)
 	}
-	if l.count != 0 || l.confirmClear {
-		t.Fatal("clear not applied", l.count)
+	waitDB(t, a)
+	if l.history.Total != 0 || l.confirmClear {
+		t.Fatal("clear not applied", l.history.Total)
 	}
 }
 
