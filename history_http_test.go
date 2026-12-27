@@ -92,6 +92,20 @@ func TestHTTPHistoryControlsAndExportReview(t *testing.T) {
 		t.Fatal(tt.Texts())
 	}
 	captureAdvanced(t, tt, "p14-history-http-zh")
+	for _, action := range []string{"Select…", "Select page", "Review removal…"} {
+		if err := tt.Click(a.tr(action)); err != nil {
+			t.Fatal(action, err, tt.Texts())
+		}
+	}
+	if !l.removal.open || !tt.HasText("HTTP 503 · https://service.test") || !tt.HasText("HTTP 404 · https://service.test") {
+		t.Fatal("removal review lost response codes", tt.Texts())
+	}
+	captureAdvanced(t, tt, "p14-remove-http-zh")
+	for _, action := range []string{"Cancel", "Cancel selection"} {
+		if err := tt.Click(a.tr(action)); err != nil {
+			t.Fatal(action, err, tt.Texts())
+		}
+	}
 	if err := tt.Click(a.tr("Reset filters")); err != nil {
 		t.Fatal(err)
 	}

@@ -368,7 +368,7 @@ func (a *workspace) relatedView(c *ui.Context) {
 						}
 					}
 				})
-				ui.Text(c, selectionID(r.ID)+" · "+r.At.Local().Format("2006-01-02 15:04:05")+" · "+a.historyRoute(r.Route)+" · "+recordTime(r)).FontSize(11).TextColor(t.TextMuted)
+				ui.Text(c, selectionID(r.ID)+" · "+a.observationStamp(r, "2006-01-02 15:04:05")+" · "+recordTime(r)).FontSize(11).TextColor(t.TextMuted)
 				if s.selected == r.ID {
 					a.detailPanel(c, fmt.Sprintf("related-detail-%d", r.ID), func() {
 						a.recordFacts(c, r)
@@ -461,7 +461,7 @@ func (a *workspace) historyCompare(c *ui.Context) {
 					return
 				}
 				ui.Text(c, a.tr(r.Kind)+" · "+r.Target).FontSize(12)
-				ui.Text(c, selectionID(r.ID)+" · "+r.At.Local().Format("2006-01-02 15:04:05")+" · "+a.historyRoute(r.Route)).FontSize(11).TextColor(t.TextMuted)
+				ui.Text(c, selectionID(r.ID)+" · "+a.observationStamp(*r, "2006-01-02 15:04:05")).FontSize(11).TextColor(t.TextMuted)
 				a.statusText(c, r.State)
 				ui.Text(c, recordTime(*r)).FontSize(20).Bold()
 				a.recordFacts(c, *r)

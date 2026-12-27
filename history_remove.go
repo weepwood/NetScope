@@ -134,8 +134,16 @@ func (a *workspace) removalDialog(c *ui.Context) {
 			ui.Scroll(c.Key("remove-observations")).Height(float32(min(188, len(p.rows)*59))).Gap(6).Children(func() {
 				for _, r := range p.rows {
 					ui.Column(c.Key(fmt.Sprint(r.ID))).Padding(8).Gap(4).Background(t.Background).Radius(6).Children(func() {
-						ui.Text(c, a.tr(r.Kind)+" · "+r.Target).FontSize(12).Bold().SingleLine().Tooltip(r.Target)
-						ui.Textf(c, "#%d · %s · %s · %s", r.ID, r.At.Local().Format("2006-01-02 15:04:05"), a.historyRoute(r.Route), a.tr(r.State)).FontSize(11).SingleLine().TextColor(t.TextMuted)
+						kind := a.tr(r.Kind)
+						if r.HTTPStatus > 0 {
+							if r.Kind != "HTTP" {
+								kind += " · HTTP"
+							}
+							kind += fmt.Sprintf(" %d", r.HTTPStatus)
+						}
+						ui.Text(c, kind+" · "+r.Target).FontSize(12).Bold().SingleLine().Tooltip(r.Target)
+						detail := fmt.Sprintf("#%d · %s · %s", r.ID, a.tr(r.State), a.observationStamp(r, "2006-01-02 15:04:05"))
+						ui.Text(c, detail).FontSize(11).SingleLine().TextColor(t.TextMuted).Tooltip(detail)
 					})
 				}
 			})

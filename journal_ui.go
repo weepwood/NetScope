@@ -866,7 +866,7 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 					}
 					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 						ui.Text(c, a.tr(r.Kind)+" · "+r.Target).FontSize(12).Bold().SingleLine().Tooltip(r.Target)
-						ui.Text(c, r.At.Local().Format("01-02 15:04:05")+" · "+a.historyRoute(r.Route)).FontSize(10).TextColor(t.TextMuted).SingleLine()
+						ui.Text(c, a.observationStamp(r, "01-02 15:04:05")).FontSize(10).TextColor(t.TextMuted).SingleLine()
 					})
 					a.observationStatus(c, r)
 					latency := "—"
@@ -893,7 +893,7 @@ func (a *workspace) persistentHistory(c *ui.Context) {
 					a.detailPanel(c, fmt.Sprintf("record-detail-%d", r.ID), func() {
 						ui.Text(c, a.tr("Observation details")).FontSize(13).Bold()
 						ui.Text(c, r.Target).FontSize(12)
-						ui.Text(c, r.At.Local().Format("2006-01-02 15:04:05 MST")+" · "+a.historyRoute(r.Route)).FontSize(11).TextColor(t.TextMuted)
+						ui.Text(c, a.observationStamp(r, "2006-01-02 15:04:05 MST")).FontSize(11).TextColor(t.TextMuted)
 						a.recordFacts(c, r)
 						ui.Text(c, r.Note).FontSize(11).TextColor(t.TextMuted)
 						ui.Row(c).Gap(8).Wrap().Children(func() {

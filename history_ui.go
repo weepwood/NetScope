@@ -49,6 +49,14 @@ func (a *workspace) historyRoute(route string) string {
 	return route
 }
 
+func (a *workspace) observationStamp(r journal.Record, layout string) string {
+	stamp := r.At.Local().Format(layout)
+	if route := a.historyRoute(r.Route); route != "" {
+		stamp += " · " + route
+	}
+	return stamp
+}
+
 func (a *workspace) historySelect(c *ui.Context, id, label string, options []string, index *int, width float32) bool {
 	labels := make([]string, len(options))
 	for i, option := range options {
@@ -77,7 +85,11 @@ func (a *workspace) historyControls(c *ui.Context) {
 			}
 			ui.Textf(c, a.tr(label), l.history.Total).FontSize(16).Bold().Grow(1)
 			if l.removal.ids != nil {
-				ui.Text(c, a.tr("Current page")).FontSize(12).TextColor(t.TextMuted)
+				page := a.tr("Current page")
+				if l.history.Filter.HTTP.First > 0 {
+					page += " · " + httpFilterLabel(l.history.Filter.HTTP)
+				}
+				ui.Text(c, page).FontSize(12).TextColor(t.TextMuted)
 				return
 			}
 			if ui.Button(c, a.tr("Data retention")).Disabled(a.storageBusy() || l.reloading).Clicked() {
@@ -101,7 +113,7 @@ func (a *workspace) historyControls(c *ui.Context) {
 			})
 		}
 		ui.Row(c).Gap(8).Children(func() {
-			submit := ui.TextInput(c.Key("history-search"), &l.search).Disabled(a.storageBusy()).Label(a.tr("History search")).Placeholder(a.tr("Search target, route, note or anomaly")).Grow(1).MinWidth(0).MaxLength(160).Submitted()
+			submit := ui.TextInput(c.Key("history-search"), &l.search).Disabled(a.storageBusy()).Label(a.tr("History search")).Placeholder(a.tr("Target, route, note or event")).Tooltip(a.tr("Search target, route, note or anomaly")).Grow(1).MinWidth(0).MaxLength(160).Submitted()
 			statusSubmit := ui.TextInput(c.Key("history-http"), &l.httpCode).Label(a.tr("HTTP status filter")).Placeholder("HTTP 503 / 5xx").Tooltip(a.tr("Filter by HTTP status, such as 503, 5xx or 400-599. Leave blank for all observations.")).Width(134).MaxLength(32).Disabled(a.storageBusy()).Submitted()
 			_, valid := parseHTTPFilter(l.httpCode)
 			if ui.Button(c, a.tr("Search")).Disabled(a.storageBusy() || !valid).Clicked() || ((submit || statusSubmit) && !a.storageBusy() && valid) {

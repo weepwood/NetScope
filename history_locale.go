@@ -36,6 +36,7 @@ func init() {
 		"Time range":                             "时间范围",
 		"Anomalies only":                         "仅看异常事件",
 		"Search target, route, note or anomaly":  "搜索目标、线路、摘要或异常事件",
+		"Target, route, note or event":           "目标、线路、摘要或异常事件",
 		"Reset filters":                          "重置筛选",
 		"View history":                           "查看历史",
 		"Monitor · %s":                           "监控 · %s",
