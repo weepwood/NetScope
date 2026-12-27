@@ -3,9 +3,11 @@ package main
 import "github.com/egoist/mygo/ui"
 
 var (
-	backIcon = navIcon(`<path d="M15 5l-7 7 7 7"/>`)
-	nextIcon = navIcon(`<path d="M9 5l7 7-7 7"/>`)
-	keysIcon = navIcon(`<rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M8 15h8"/>`)
+	resultsIcon = navIcon(`<path d="M12 3v13m-5-5 5 5 5-5M5 21h14"/>`)
+	inputsIcon  = navIcon(`<path d="M12 21V8m-5 5 5-5 5 5M5 3h14"/>`)
+	backIcon    = navIcon(`<path d="M15 5l-7 7 7 7"/>`)
+	nextIcon    = navIcon(`<path d="M9 5l7 7-7 7"/>`)
+	keysIcon    = navIcon(`<rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M8 15h8"/>`)
 )
 
 func (a *workspace) navigationControls(c *ui.Context) {
@@ -15,6 +17,15 @@ func (a *workspace) navigationControls(c *ui.Context) {
 		return b.Clicked()
 	}
 	ui.Row(c.Key("page-navigation")).Gap(5).Children(func() {
+		if action := a.readers[a.page].action(); action != "" {
+			icon := resultsIcon
+			if action == "Back to inputs" {
+				icon = inputsIcon
+			}
+			if button(action, a.tr(action)+"  F4", icon, false) {
+				a.jumpResults()
+			}
+		}
 		for _, forward := range []bool{false, true} {
 			name, stack, icon := "Back", a.trail.back, backIcon
 			if forward {
@@ -54,7 +65,7 @@ func (a *workspace) shortcutGuide(c *ui.Context) {
 				for _, pair := range [][2]string{
 					{"Quick navigation", shortcutLabel()}, {"Choose a search result", "↑  ↓"},
 					{"Open selected tool", "Enter"}, {"Clear search or close", "Esc"},
-					{"Back", back}, {"Forward", forward}, {"History", "F6"},
+					{"Back", back}, {"Forward", forward}, {"Results / inputs", "F4"}, {"History", "F6"},
 					{"Monitor", "F7"}, {"Settings", "F8"}, {"Keyboard shortcuts", "F1"},
 				} {
 					ui.Row(c.Key(pair[0])).Padding(4, 8).Gap(8).AlignItems(ui.Center).Children(func() {

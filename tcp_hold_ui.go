@@ -51,7 +51,11 @@ func (s *toolState) startHold() {
 func (a *workspace) holdView(c *ui.Context) {
 	t := c.Theme()
 	r := a.tools.hold
-	ui.Column(c).Padding(14).Gap(9).Radius(cardRadius).Border(1, t.Border).Background(t.Surface).Children(func() {
+	panel := ui.Column(c).Padding(14).Gap(9).Radius(cardRadius).Border(1, t.Border).Background(t.Surface)
+	if r != nil {
+		a.readers[3].mark(panel)
+	}
+	panel.Children(func() {
 		ui.Text(c, a.tr("TCP connection observation")).FontSize(16).Bold()
 		if r == nil {
 			ui.Text(c, a.tr("No connection observation yet")).FontSize(12).TextColor(t.TextMuted)

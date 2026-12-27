@@ -6,7 +6,7 @@ type pageSpec struct {
 	topics                    string // Static search terms only. Do not index targets or saved input.
 }
 
-var pages = []pageSpec{
+var pages = [...]pageSpec{
 	{"Diagnostics", "Connection diagnostics", "Inspect a real connection, layer by layer.", 0, "connection connect 连接诊断"},
 	{"History", "History", "Search and export local diagnostic summaries.", 1, "f6 export csv markdown json summary retention cleanup 导出 统计 保留 清理"},
 	{"About", "About NetScope", "A local-first native network toolkit.", 2, "version 版本"},

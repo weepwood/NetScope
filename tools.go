@@ -241,7 +241,8 @@ func (a *workspace) connectivity(c *ui.Context) {
 	s := &a.tools
 	t := c.Theme()
 	locked := a.anyBusy() || a.closing
-	ui.Scroll(c.Key("probe-scroll")).Grow(1).Padding(22).Gap(16).Children(func() {
+	reader := &a.readers[3]
+	ui.Scroll(c.Key("probe-scroll")).TrackScroll(&reader.scroll).Grow(1).Padding(22).Gap(16).Children(func() {
 		ui.Column(c).Background(t.Surface).Radius(10).Border(1, t.Border).Padding(14).Gap(10).Children(func() {
 			ui.Row(c).Gap(10).Children(func() {
 				if ui.Segmented(c.Key("kind"), &s.mode, a.tr("TCP Ping"), a.tr("ICMP Ping"), a.tr("TCP Hold")).Label(a.tr("Probe type")).Disabled(locked).Changed() {
@@ -328,7 +329,7 @@ func (a *workspace) connectivity(c *ui.Context) {
 			})
 			return
 		}
-		ui.Row(c).Children(func() {
+		reader.mark(ui.Row(c)).Children(func() {
 			target := s.config.Host
 			if s.config.Kind == probe.TCP && s.config.Port > 0 {
 				target = net.JoinHostPort(target, strconv.Itoa(s.config.Port))
@@ -558,7 +559,8 @@ func (a *workspace) dnsView(c *ui.Context) {
 	s := &a.tools
 	t := c.Theme()
 	locked := a.anyBusy() || a.closing
-	ui.Scroll(c.Key("dns-scroll")).Grow(1).Padding(22).Gap(16).Children(func() {
+	reader := &a.readers[4]
+	ui.Scroll(c.Key("dns-scroll")).TrackScroll(&reader.scroll).Grow(1).Padding(22).Gap(16).Children(func() {
 		ui.Column(c).Background(t.Surface).Border(1, t.Border).Radius(10).Padding(14).Gap(10).Children(func() {
 			ui.Text(c, a.tr("HOSTNAME")).FontSize(11).Bold().TextColor(t.TextMuted)
 			ui.Row(c).Gap(8).Children(func() {
@@ -593,7 +595,7 @@ func (a *workspace) dnsView(c *ui.Context) {
 			ui.Text(c, a.tr("No DNS results yet")).TextColor(t.TextMuted)
 			return
 		}
-		ui.Text(c, s.query).FontSize(17).Bold()
+		reader.mark(ui.Text(c, s.query)).FontSize(17).Bold()
 		for _, kind := range []string{"A", "AAAA"} {
 			var explicit []probe.DNSResult
 			for _, r := range s.records {

@@ -161,7 +161,7 @@ func (a *workspace) reportHeader(c *ui.Context, r diagnostic.Report) {
 	if a.reportNote != "" {
 		ui.Text(c, a.tr(a.reportNote)).FontSize(12).Bold().TextColor(t.Warning)
 	}
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+	a.readers[0].mark(ui.Row(c)).Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Column(c).Gap(4).Grow(1).MinWidth(0).Children(func() {
 			ui.Text(c, r.Target).FontSize(14).Bold().SingleLine().Tooltip(r.Target)
 			family := a.tr(string(r.Family))
@@ -176,7 +176,7 @@ func (a *workspace) reportHeader(c *ui.Context, r diagnostic.Report) {
 		if ui.Button(c, a.tr("Close report")).Tooltip(a.tr("Hide this report without deleting any history.")).Clicked() {
 			a.report = nil
 			a.reportNote = ""
-			a.diagnosticScroll.Y = 0
+			a.readers[0].scroll.Y = 0
 		}
 	})
 	line, state := a.diagnosticSummary(r)

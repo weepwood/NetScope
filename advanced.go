@@ -176,7 +176,8 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 	v := &s.results[page-5]
 	t := c.Theme()
 	locked := a.anyBusy() || a.closing
-	ui.Scroll(c.Key(fmt.Sprintf("advanced-%d", page))).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
+	reader := &a.readers[page]
+	ui.Scroll(c.Key(fmt.Sprintf("advanced-%d", page))).TrackScroll(&reader.scroll).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
 		ui.Column(c).Background(t.Surface).Border(1, t.Border).Radius(10).Padding(14).Gap(10).Children(func() {
 			label := "TARGET URL · GET"
 			placeholder := "https://example.com/path"
@@ -283,7 +284,7 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 			}
 		})
 		if s.busy && s.page == page && len(v.live) > 0 {
-			ui.Text(c, a.tr("Live stream metadata")).FontSize(16).Bold()
+			reader.mark(ui.Text(c, a.tr("Live stream metadata"))).FontSize(16).Bold()
 			for i, e := range v.live {
 				ui.Row(c.Key(fmt.Sprintf("live-%d", i))).Gap(10).Children(func() {
 					ui.Text(c, e.route).Grow(1).SingleLine().FontSize(11)
@@ -302,7 +303,7 @@ func (a *workspace) advancedView(c *ui.Context, page int) {
 			return
 		}
 		v.selected = selectedIndex(v.selected, len(v.reports))
-		ui.Row(c).Gap(8).Children(func() {
+		reader.mark(ui.Row(c)).Gap(8).Children(func() {
 			ui.Text(c, a.tr("Observations")).FontSize(16).Bold()
 			ui.Spacer(c)
 			if ui.Button(c, a.tr("Copy selected report")).Clicked() {

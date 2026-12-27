@@ -13,35 +13,35 @@ import (
 )
 
 type workspace struct {
-	target, message  string
-	dataDir          string
-	family, page     int
-	running          bool
-	canceling        bool
-	lastTask         taskReceipt
-	cancel           context.CancelFunc
-	done             chan diagnostic.Report
-	report           *diagnostic.Report
-	reportNote       string
-	diagnosticScroll ui.ScrollState
-	history          []diagnostic.Report
-	tools            toolState
-	advanced         advancedState
-	library          libraryState
-	network          networkState
-	prefs            journal.Preferences
-	closing          bool
-	nativePulse      bool
-	pulseWake        chan struct{}
-	pulseDue         time.Time
-	settings         settingsState
-	storage          storageJob
-	commands         commandState
-	trail            pageTrail
-	shortcutsOpen    bool
-	editor           *definitionEditor
-	analysis         analysisState
-	sessions         sessionState
+	target, message string
+	dataDir         string
+	family, page    int
+	running         bool
+	canceling       bool
+	lastTask        taskReceipt
+	cancel          context.CancelFunc
+	done            chan diagnostic.Report
+	report          *diagnostic.Report
+	reportNote      string
+	readers         [len(pages)]resultViewport
+	history         []diagnostic.Report
+	tools           toolState
+	advanced        advancedState
+	library         libraryState
+	network         networkState
+	prefs           journal.Preferences
+	closing         bool
+	nativePulse     bool
+	pulseWake       chan struct{}
+	pulseDue        time.Time
+	settings        settingsState
+	storage         storageJob
+	commands        commandState
+	trail           pageTrail
+	shortcutsOpen   bool
+	editor          *definitionEditor
+	analysis        analysisState
+	sessions        sessionState
 }
 
 func (a *workspace) start() {
@@ -60,7 +60,7 @@ func (a *workspace) start() {
 	a.canceling = false
 	a.report = nil
 	a.reportNote = ""
-	a.diagnosticScroll.Y = 0
+	a.readers[0].scroll.Y = 0
 	a.message = ""
 	family := []diagnostic.Family{diagnostic.Auto, diagnostic.IPv4, diagnostic.IPv6}[a.family]
 	ch := a.done
@@ -110,7 +110,7 @@ func (a *workspace) view(c *ui.Context) {
 		a.sidebar(c)
 		ui.Column(c.Key("main")).Grow(1).MinWidth(0).Gap(0).Children(func() {
 			a.header(c)
-
+			reader := &a.readers[a.page]
 			switch a.page {
 			case 0:
 				a.diagnostics(c)
@@ -158,6 +158,7 @@ func (a *workspace) view(c *ui.Context) {
 					ui.Text(c, a.tr("F6 History · F7 Monitor · F8 Settings")).FontSize(12).TextColor(t.TextMuted)
 				})
 			}
+			reader.finish(c)
 			a.statusBar(c)
 		})
 	})
@@ -170,7 +171,7 @@ func (a *workspace) view(c *ui.Context) {
 }
 func (a *workspace) diagnostics(c *ui.Context) {
 	t := c.Theme()
-	ui.Scroll(c.Key("diagnostics-scroll")).TrackScroll(&a.diagnosticScroll).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
+	ui.Scroll(c.Key("diagnostics-scroll")).TrackScroll(&a.readers[0].scroll).Grow(1).Padding(pageInset).Gap(sectionGap).Children(func() {
 		ui.Column(c).Padding(16).Gap(12).Radius(10).Background(t.Surface).Border(1, t.Border).Children(func() {
 			ui.Text(c, a.tr("TARGET")).FontSize(11).Bold().TextColor(t.TextMuted)
 			ui.Row(c).Gap(10).Children(func() {
@@ -294,7 +295,7 @@ func (a *workspace) historyView(c *ui.Context) {
 					copy := r
 					a.report = &copy
 					a.reportNote = historicalReport
-					a.diagnosticScroll.Y = 0
+					a.readers[0].scroll.Y = 0
 					a.navigate(0)
 				}
 			})

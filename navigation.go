@@ -102,6 +102,10 @@ func (a *workspace) shortcuts(c *ui.Context) {
 	if c.FocusTakesText() {
 		return
 	}
+	if c.Shortcut(0, ui.KeyF4) && !c.ShortcutRepeated() {
+		a.jumpResults()
+		return
+	}
 	for _, forward := range []bool{false, true} {
 		mods, key, _ := pageShortcut(forward)
 		mouse := ui.KeyBack

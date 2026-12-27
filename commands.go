@@ -22,10 +22,12 @@ type reusableTarget struct{ origin, host, port string }
 // Both presets and quick navigation reuse a direct target. Never carry a
 // previous draft, proxy sign-in, request mode or echo consent to a new host.
 func (a *workspace) setDirectTarget(t reusableTarget, page, deadline int) {
+	if page >= 0 && page < len(a.readers) {
+		a.readers[page].scroll.Y = 0
+	}
 	switch page {
 	case 0:
 		a.diagnosticInputsChanged()
-		a.diagnosticScroll.Y = 0
 		a.target = t.origin
 	case 3:
 		a.tools.host, a.tools.port = t.host, t.port

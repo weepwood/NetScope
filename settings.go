@@ -298,7 +298,7 @@ func (a *workspace) finishRestore(safety string) {
 	a.sessions = sessionState{}
 	a.report = nil
 	a.reportNote = ""
-	a.diagnosticScroll.Y = 0
+	a.readers = [len(pages)]resultViewport{}
 	a.tools.samples = nil
 	a.tools.hold = nil
 	a.tools.records = nil
