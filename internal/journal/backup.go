@@ -4,7 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -274,12 +275,11 @@ func (s *Store) readBackup(ctx context.Context, name string) (verifiedBackup, er
 	// Identify exactly the bytes validated below, including trailing whitespace.
 	h := sha256.New()
 	reader := &io.LimitedReader{R: &contextReader{ctx: ctx, r: f}, N: maxBackupBytes + 1}
-	d := json.NewDecoder(io.TeeReader(reader, h))
-	d.DisallowUnknownFields()
+	d := jsontext.NewDecoder(io.TeeReader(reader, h), storedJSONOptions)
 	if e = decodeSnapshot(d, &b.Snapshot); e != nil {
 		return b, e
 	}
-	if _, e = d.Token(); e != io.EOF {
+	if _, e = d.ReadToken(); e != io.EOF {
 		if ctx.Err() != nil {
 			return b, ctx.Err()
 		}
@@ -421,63 +421,67 @@ func (r *contextReader) Read(p []byte) (int, error) {
 	}
 	return r.r.Read(p)
 }
-func decodeArray[T any](d *json.Decoder, limit int) ([]T, error) {
-	t, e := d.Token()
+func decodeArray[T any](d *jsontext.Decoder, limit int) ([]T, error) {
+	t, e := d.ReadToken()
 	if e != nil {
 		return nil, e
 	}
-	if t == nil {
+	if t.Kind() == jsontext.KindNull {
 		return nil, nil
 	}
-	if t != json.Delim('[') {
+	if t.Kind() != jsontext.KindBeginArray {
 		return nil, errors.New("invalid backup array")
 	}
 	var out []T
-	for d.More() {
+	for d.PeekKind() != jsontext.KindEndArray {
 		if len(out) >= limit {
-			return nil, errors.New("backup array exceeds limit")
+			return nil, errArrayLimit
 		}
-		var v T
-		if e = d.Decode(&v); e != nil {
+		if len(out) == cap(out) {
+			next := make([]T, len(out), min(limit, max(4, 2*len(out))))
+			copy(next, out)
+			out = next
+		}
+		out = out[:len(out)+1]
+		if e = jsonv2.UnmarshalDecode(d, &out[len(out)-1]); e != nil {
 			return nil, e
 		}
-		out = append(out, v)
 	}
-	t, e = d.Token()
-	if e != nil || t != json.Delim(']') {
+	t, e = d.ReadToken()
+	if e != nil || t.Kind() != jsontext.KindEndArray {
 		return nil, errors.New("invalid backup array ending")
 	}
 	return out, nil
 }
-func decodeSnapshot(d *json.Decoder, b *Snapshot) error {
-	t, e := d.Token()
-	if e != nil || t != json.Delim('{') {
+func decodeSnapshot(d *jsontext.Decoder, b *Snapshot) error {
+	t, e := d.ReadToken()
+	if e != nil || t.Kind() != jsontext.KindBeginObject {
 		return errors.New("invalid backup object")
 	}
 	seen := map[string]bool{}
-	for d.More() {
-		tok, e := d.Token()
+	for d.PeekKind() != jsontext.KindEndObject {
+		tok, e := d.ReadToken()
 		if e != nil {
 			return e
 		}
-		key, ok := tok.(string)
-		if !ok || seen[key] {
+		key := tok.String()
+		if tok.Kind() != jsontext.KindString || seen[key] {
 			return errors.New("duplicate or invalid backup field")
 		}
 		seen[key] = true
 		switch key {
 		case "Schema":
-			e = d.Decode(&b.Schema)
+			e = jsonv2.UnmarshalDecode(d, &b.Schema)
 		case "Created":
-			e = d.Decode(&b.Created)
+			e = jsonv2.UnmarshalDecode(d, &b.Created)
 		case "Retention":
-			e = d.Decode(&b.Retention)
+			e = jsonv2.UnmarshalDecode(d, &b.Retention)
 		case "Preferences":
 			var p struct {
 				Language, Theme, ProbeCount, Deadline *int
 				SaveHistory                           *bool
 			}
-			e = d.Decode(&p)
+			e = jsonv2.UnmarshalDecode(d, &p)
 			if e == nil {
 				if p.Language == nil || p.Theme == nil || p.ProbeCount == nil || p.Deadline == nil || p.SaveHistory == nil {
 					return errors.New("missing preference field")
@@ -499,8 +503,8 @@ func decodeSnapshot(d *json.Decoder, b *Snapshot) error {
 			return e
 		}
 	}
-	t, e = d.Token()
-	if e != nil || t != json.Delim('}') || b.Schema < 1 || b.Schema > 4 || len(seen) != min(b.Schema, 3)+5 || !seen["Schema"] || !seen["Created"] || !seen["Retention"] || !seen["Preferences"] || !seen["Tasks"] || !seen["Records"] || seen["Presets"] != (b.Schema >= 2) || seen["Sessions"] != (b.Schema >= 3) {
+	t, e = d.ReadToken()
+	if e != nil || t.Kind() != jsontext.KindEndObject || b.Schema < 1 || b.Schema > 4 || len(seen) != min(b.Schema, 3)+5 || !seen["Schema"] || !seen["Created"] || !seen["Retention"] || !seen["Preferences"] || !seen["Tasks"] || !seen["Records"] || seen["Presets"] != (b.Schema >= 2) || seen["Sessions"] != (b.Schema >= 3) {
 		return errors.New("missing or invalid backup fields")
 	}
 	return nil

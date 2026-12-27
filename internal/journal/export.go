@@ -42,23 +42,7 @@ type recordSource func(func(*Record) error) error
 func encodeRecords(w io.Writer, format string, each recordSource) error {
 	switch format {
 	case "json":
-		s := newJSONStream(w)
-		s.enc.SetIndent("    ", "  ")
-		s.text("{\n  \"Schema\": 1,\n  \"Records\": [")
-		first := true
-		if err := each(func(r *Record) error {
-			if !first {
-				s.text(",")
-			}
-			first = false
-			s.text("\n    ")
-			s.value(r)
-			return s.err
-		}); err != nil {
-			return err
-		}
-		s.text("\n  ]\n}\n")
-		return s.err
+		return encodeHistoryJSON(w, each)
 	case "csv":
 		c := csv.NewWriter(w)
 		if err := c.Write(headings); err != nil {

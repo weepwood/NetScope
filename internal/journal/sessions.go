@@ -4,9 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
-	"io"
-	"strings"
 	"time"
 
 	"netscope/internal/session"
@@ -30,22 +29,13 @@ func decodeSession(id string, at int64, raw string) (session.Session, error) {
 	if len(raw) > session.MaxEncoded {
 		return s, errors.New("session evidence too large")
 	}
-	d := json.NewDecoder(strings.NewReader(raw))
-	d.DisallowUnknownFields()
-	if e := d.Decode(&s); e != nil {
+	if e := jsonv2.Unmarshal([]byte(raw), &s, storedJSONOptions); e != nil {
 		return s, e
 	}
 	if s.ID != id || s.Started.UnixMilli() != at {
 		return s, errors.New("session identity mismatch")
 	}
 	if e := s.Validate(); e != nil {
-		return s, e
-	}
-	// Ensure no trailing object or data.
-	var extra any
-	if e := d.Decode(&extra); e == nil {
-		return s, errors.New("trailing session data")
-	} else if e != io.EOF {
 		return s, e
 	}
 	return s, nil
