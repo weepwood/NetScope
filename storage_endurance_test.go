@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
 	"os"
@@ -45,7 +46,7 @@ func TestStorageEndurance(t *testing.T) {
 		}
 	}
 
-	var pulses, writes, checkpoints, restores, highWater int
+	var pulses, writes, checkpoints, restores, summaries, highWater int
 	pulse := func() {
 		pulses++
 		highWater = max(highWater, l.db.Pending())
@@ -73,8 +74,8 @@ func TestStorageEndurance(t *testing.T) {
 		runtime.GC()
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
-		t.Logf("elapsed=%s writes=%d checks=%d restores=%d pulses=%d max_pending=%d heap_KiB=%d goroutines=%d",
-			time.Since(start).Round(time.Millisecond), writes, checkpoints, restores, pulses, highWater, m.HeapAlloc/1024, runtime.NumGoroutine())
+		t.Logf("elapsed=%s writes=%d checks=%d restores=%d summaries=%d pulses=%d max_pending=%d heap_KiB=%d goroutines=%d",
+			time.Since(start).Round(time.Millisecond), writes, checkpoints, restores, summaries, pulses, highWater, m.HeapAlloc/1024, runtime.NumGoroutine())
 	}
 	report()
 	ticker := time.NewTicker(250 * time.Millisecond)
@@ -110,10 +111,19 @@ func TestStorageEndurance(t *testing.T) {
 			t.Fatal("invalid filtered second page")
 		}
 		l.exportOpen, l.exportScope = true, int(journal.ExportAll)
+		l.exportSummary = checkpoints%2 == 0 // rotate through all six format/content pairs
 		a.startExport([]string{"json", "csv", "md"}[(checkpoints-1)%3])
 		drain()
-		if l.exportCount != journal.MaxRecords || l.exportPath == "" {
+		if l.exportCount != journal.MaxRecords || l.exportPath == "" || l.summaryReceipt != l.exportSummary {
 			t.Fatalf("export failed: %s", l.notice)
+		}
+		if l.exportSummary {
+			data, err := os.ReadFile(l.exportPath)
+			if err != nil || !bytes.Contains(data, fmt.Append(nil, journal.MaxRecords)) ||
+				bytes.Contains(data, []byte("soak.test")) || bytes.Contains(data, []byte("local row")) {
+				t.Fatalf("invalid counts-only export: size=%d error=%v", len(data), err)
+			}
+			summaries++
 		}
 		if err := os.Remove(l.exportPath); err != nil {
 			t.Fatal(err)
@@ -147,6 +157,13 @@ func TestStorageEndurance(t *testing.T) {
 		drain()
 		if ar.detail == nil || ar.detail.ID != selected.ID {
 			t.Fatalf("archive detail mismatch: %s", ar.notice)
+		}
+		if checkpoints%5 == 0 {
+			l.nextPrune = time.Time{}
+			drain()
+			if ar.detail == nil || ar.detail.ID != selected.ID || l.nextPrune.IsZero() {
+				t.Fatal("maintenance interrupted a valid report")
+			}
 		}
 		a.navigate(14)
 		if ar.detail != nil || len(ar.saved) != 0 {
