@@ -355,10 +355,10 @@ func (a *workspace) protocolReport(c *ui.Context, r protocol.Report) {
 		}
 	})
 	if r.Error != "" {
-		ui.Text(c, r.Error).FontSize(13).Bold()
+		ui.Text(c, a.protocolMessage(r.Error)).FontSize(13).Bold().TextColor(t.Danger)
 	}
 	if r.Limit != "" {
-		ui.Text(c, r.Limit).FontSize(12).TextColor(t.TextMuted)
+		ui.Text(c, a.protocolMessage(r.Limit)).FontSize(12).TextColor(t.TextMuted)
 	}
 	elapsed := "—"
 	if r.HasFirstByte {
@@ -390,7 +390,7 @@ func (a *workspace) protocolReport(c *ui.Context, r protocol.Report) {
 					version = "—"
 				}
 			}
-			metrics = []struct{ label, value string }{{"TOTAL", ms(r.Total)}, {"TLS VERSION", version}, {"ALPN", alpn}, {"CERTIFICATE", verification}}
+			metrics = []struct{ label, value string }{{"TOTAL", ms(r.Total)}, {"TLS VERSION", version}, {"ALPN", alpn}, {"CERTIFICATE", a.tr(verification)}}
 		} else if r.Mode == protocol.SSE || r.Mode == protocol.WS {
 			firstEvent := "—"
 			if len(r.Events) > 0 {
@@ -401,7 +401,7 @@ func (a *workspace) protocolReport(c *ui.Context, r protocol.Report) {
 		for _, v := range metrics {
 			ui.Column(c.Key(v.label)).Grow(1).MinWidth(98).Padding(10).Gap(4).Radius(8).Background(t.Surface).Border(1, t.Border).Children(func() {
 				ui.Text(c, a.tr(v.label)).FontSize(10).TextColor(t.TextMuted)
-				ui.Text(c, a.tr(v.value)).Bold().FontSize(15).FontFeatures("tnum")
+				ui.Text(c, v.value).Bold().FontSize(15).FontFeatures("tnum")
 			})
 		}
 	})
@@ -453,7 +453,7 @@ func (a *workspace) protocolReport(c *ui.Context, r protocol.Report) {
 			if r.Reused {
 				connection = "Reused"
 			}
-			ui.Textf(c, a.tr("%s · %s · idle %s"), r.HTTPVersion, connection, ms(r.IdleTime)).FontSize(12)
+			ui.Textf(c, a.tr("%s · %s · idle %s"), r.HTTPVersion, a.tr(connection), ms(r.IdleTime)).FontSize(12)
 		}
 		if r.ProxyCONNECT > 0 {
 			ui.Textf(c, a.tr("Proxy CONNECT: HTTP %d"), r.ProxyCONNECT).FontSize(12)
@@ -475,7 +475,7 @@ func (a *workspace) protocolReport(c *ui.Context, r protocol.Report) {
 	if len(r.Handshakes) > 1 {
 		ui.Text(c, a.tr("Observed TLS handshakes (transport order)")).FontSize(16).Bold()
 		for i, h := range r.Handshakes {
-			a.tlsDetails(c, fmt.Sprintf("Handshake %d", i+1), h)
+			a.tlsDetails(c, fmt.Sprintf(a.tr("Handshake %d"), i+1), h)
 		}
 	}
 }
@@ -522,7 +522,7 @@ func (a *workspace) waterfall(c *ui.Context, r protocol.Report) {
 					ui.Text(c, ms(sp.End-sp.Start)).Width(80).FontSize(11).FontFeatures("tnum")
 				})
 				if sp.Detail != "" {
-					ui.Text(c, a.tr(sp.State)+" · "+a.tr(sp.Detail)).FontSize(10).TextColor(muted)
+					ui.Text(c, a.tr(sp.State)+" · "+a.spanDetail(sp)).FontSize(10).TextColor(muted)
 				} else if sp.State != "OK" {
 					ui.Text(c, a.tr(sp.State)).FontSize(10).TextColor(muted)
 				}
