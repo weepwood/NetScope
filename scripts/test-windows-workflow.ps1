@@ -13,7 +13,7 @@ $version = [string](Get-Content (Join-Path $root 'mygo.json') -Raw | ConvertFrom
 $tag = "v$version"
 $leaf = "netscope-setup-$version-amd64.exe"
 $commands = @('go version', 'gcc', 'go mod download', 'go mod verify', 'go test', 'go vet',
-              'go tool mygo vet', 'go tool mygo build', 'objdump', 'install', 'uninstall')
+              'go tool mygo vet', 'go tool mygo build', 'objdump', 'install', 'launch', 'uninstall')
 $trace = [Collections.Generic.List[string]]::new()
 
 function Invoke-FixtureCommand {
@@ -94,6 +94,13 @@ try {
     Copy-Item (Join-Path $root 'mygo.json') -Destination $temp
     New-Item -ItemType Directory -Path 'internal/buildinfo' -Force | Out-Null
     Copy-Item (Join-Path $root 'internal/buildinfo/version.go') -Destination 'internal/buildinfo'
+    New-Item -ItemType Directory -Path 'scripts' | Out-Null
+    @'
+param([string]$Executable)
+$trace.Add('launch')
+if (!(Test-Path -LiteralPath $Executable)) { throw 'Wrong executable path' }
+if ($fault -eq 'launch') { throw 'Window did not open' }
+'@ | Set-Content -LiteralPath 'scripts/test-windows-app.ps1'
     $app = Join-Path $stage 'NetScope.exe'
     $bytes = [byte[]]::new(256)
     $bytes[0x3c] = 0x80
@@ -109,6 +116,7 @@ try {
     Test-ReleaseStep $build 'runtime' 'external MinGW runtime' $commands[0..8]
     Test-ReleaseStep $build 'install' 'Silent NSIS install failed' $commands[0..9]
     Test-ReleaseStep $build 'mismatch' 'differs from the tested executable' $commands[0..9]
+    Test-ReleaseStep $build 'launch' 'Window did not open' $commands
     Test-ReleaseStep $build 'uninstall' 'did not remove' $commands
     Test-ReleaseStep $build 'wrong-tag' 'does not match' @() 'v0.0.0'
     Test-ReleaseStep $build 'no-tag-publish' 'requires a release tag' @() '' 'false'

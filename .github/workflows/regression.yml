@@ -53,6 +53,8 @@ jobs:
         run: bash scripts/test-backup-compat.sh
       - name: Exercise real windows in disposable homes
         run: python3 scripts/test-macos-app.py
+      - name: Verify both disk images and the zipped application
+        run: bash scripts/package-macos.sh "$RUNNER_TEMP/netscope-macos"
       - name: Check for generated tracked changes
         run: git diff --exit-code
 

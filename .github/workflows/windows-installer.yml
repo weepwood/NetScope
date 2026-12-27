@@ -146,7 +146,11 @@ jobs:
           if ((Get-FileHash -LiteralPath $installedApp.FullName -Algorithm SHA256).Hash -ne $builtHash) {
             throw 'Installed application differs from the tested executable'
           }
-          $uninstall = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
+          try {
+            & ./scripts/test-windows-app.ps1 -Executable $installedApp.FullName
+          } finally {
+            $uninstall = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
+          }
           if ($uninstall.ExitCode -ne 0 -or (Test-Path $installedApp.FullName)) {
             throw 'Silent NSIS uninstall did not remove the application'
           }
