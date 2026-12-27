@@ -28,7 +28,9 @@ function Close-SmokeProcess([Diagnostics.Process]$Process) {
 }
 
 try {
-    foreach ($attempt in 1,2) {
+    $obstruction = Join-Path $profileDir 'NetScope\instance.sqlite3'
+    New-Item -ItemType Directory -Force -Path $obstruction | Out-Null
+    foreach ($attempt in 0,1,2) {
         $app = $duplicate = $null
         try {
             $app = [Diagnostics.Process]::Start($info)
@@ -39,6 +41,17 @@ try {
                 if ($app.HasExited) { throw "NetScope exited during startup ($($app.ExitCode))" }
                 if ($timer.Elapsed.TotalSeconds -gt 30) { throw 'The installed NetScope window did not appear' }
             } until ($app.MainWindowHandle -ne 0 -and $app.MainWindowTitle -eq 'NetScope')
+            if ($attempt -eq 0) {
+                if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) {
+                    throw 'The startup recovery window did not close normally'
+                }
+                if ((Test-Path -LiteralPath $database) -or !(Test-Path -LiteralPath $obstruction -PathType Container)) {
+                    throw 'The recovery window modified the unavailable profile'
+                }
+                Remove-Item -LiteralPath $obstruction
+                Write-Host 'PASS Windows startup recovery window, no history opened, normal close'
+                continue
+            }
             if (!(Test-Path -LiteralPath $database -PathType Leaf) -or (Get-Item -LiteralPath $database).Length -eq 0) {
                 throw 'The isolated SQLite database was not created'
             }

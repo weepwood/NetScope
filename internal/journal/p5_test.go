@@ -3,6 +3,7 @@ package journal
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -23,6 +24,10 @@ func TestInstanceLockAndRelease(t *testing.T) {
 		b.Close()
 		a.Close()
 		t.Fatal("second owner acquired lock")
+	}
+	if !errors.Is(e, ErrInstanceBusy) {
+		a.Close()
+		t.Fatalf("expected a concurrent owner, got %v", e)
 	}
 	if e = a.Close(); e != nil {
 		t.Fatal(e)

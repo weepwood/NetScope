@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -305,32 +306,20 @@ func (a *workspace) historyView(c *ui.Context) {
 func main() {
 	app := mygo.App
 	app.SetName("NetScope")
-	state := &workspace{target: "example.com", tools: toolState{host: "example.com", port: "443", dnsHost: "example.com"}}
-	dir, err := journal.DataDir()
-	if err != nil {
-		log.Print(err)
+	desktop := newDesktop(journal.DataDir, app.Quit)
+	if errors.Is(desktop.err, journal.ErrInstanceBusy) {
+		log.Print(desktop.err)
 		return
 	}
-	lock, err := journal.AcquireInstance(dir)
-	if err != nil {
-		log.Print(err)
-		return
-	}
-	defer lock.Close()
-	state.openLocalData(dir)
-	defer state.closeLocalData()
-	state.tools.onComplete = state.library.recordTools
-	state.advanced.onReport = state.library.recordProtocol
+	defer desktop.close()
 	app.WhenReady(func() {
 		app.SetMenu(mygo.NewMenu([]*mygo.MenuItem{{Role: mygo.RoleAppMenu}, {Role: mygo.RoleEditMenu}, {Role: mygo.RoleWindowMenu}}))
-		state.nativePulse = true
-		w := mygo.NewWindow(mygo.WindowOptions{Title: "NetScope", Width: 1050, Height: 720, MinWidth: 800, MinHeight: 560, Content: ui.View(state.view)})
-		stopPulse := state.startPulse(w)
-		w.OnClosed(func() { stopPulse(); state.shutdown(); app.Quit() })
+		desktop.window = mygo.NewWindow(mygo.WindowOptions{Title: "NetScope", Width: 1050, Height: 720, MinWidth: 800, MinHeight: 560, Content: ui.View(desktop.view)})
+		desktop.start()
+		desktop.window.OnClosed(func() { desktop.close(); app.Quit() })
 	})
-	app.OnQuit(state.shutdown)
+	app.OnQuit(desktop.close)
 	if err := app.Run(); err != nil {
 		log.Print(err)
 	}
-	state.shutdown()
 }

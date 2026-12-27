@@ -63,7 +63,7 @@ def measure_idle(app):
           flush=True)
 
 
-def run_window(folder, home, exe, profile=False):
+def run_window(folder, home, exe, profile=False, blocked=False):
     tmp = home / "tmp"
     tmp.mkdir(parents=True, exist_ok=True, mode=0o700)
     env = dict(HOME=str(home), CFFIXED_USER_HOME=str(home), TMPDIR=str(tmp) + "/",
@@ -89,14 +89,18 @@ def run_window(folder, home, exe, profile=False):
                 time.sleep(0.2)
             else:
                 raise RuntimeError("no visible test window of at least 800x560 in this desktop session")
-            require((home / DATABASE).is_file(), "application did not use the isolated data directory")
-            if profile:
-                measure_idle(app)
-            duplicate = subprocess.run([exe], cwd=home, env=env, capture_output=True, text=True, timeout=8)
-            require("locked or unavailable" in duplicate.stderr, "second instance was not refused")
+            if blocked:
+                require(not (home / DATABASE).exists(), "opened history without the instance lock")
+            else:
+                require((home / DATABASE).is_file(), "application did not use the isolated data directory")
+                if profile:
+                    measure_idle(app)
+                duplicate = subprocess.run([exe], cwd=home, env=env, capture_output=True, text=True, timeout=8)
+                require("locked or unavailable" in duplicate.stderr, "second instance was not refused")
             require(window("quit").returncode == 0, "AppKit quit request was rejected")
             require(app.wait(timeout=15) == 0, "test application did not exit cleanly")
-            print(f"PASS {width}x{height}, duplicate refused, normal quit", flush=True)
+            scenario = "startup recovery" if blocked else "duplicate refused"
+            print(f"PASS {width}x{height}, {scenario}, normal quit", flush=True)
         except Exception:
             message = (home / "stderr.log").read_bytes()[-2000:].decode(errors="replace")
             if message:
@@ -158,6 +162,13 @@ def exercise(folder, exe, profile):
     run_window(folder, broken, exe)
     require(path.read_bytes() == fixture, "application overwrote an unreadable database")
     print("PASS window available with unreadable database, original bytes preserved", flush=True)
+
+    blocked = folder / "unavailable profile"
+    obstruction = (blocked / DATABASE).with_name("instance.sqlite3")
+    obstruction.mkdir(parents=True)
+    run_window(folder, blocked, exe, blocked=True)
+    require(obstruction.is_dir() and not (blocked / DATABASE).exists(),
+            "startup recovery modified the unavailable profile")
 
 
 if __name__ == "__main__":
